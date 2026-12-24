@@ -2,7 +2,17 @@
 use super::*;
 use crate::file_search::{self, Mode, Scope};
 
+struct QueryLayout {
+    bounds: Bounds<gpui::Pixels>,
+    line: gpui::ShapedLine,
+    offset: f32,
+}
+
 pub(super) struct State {
+    layout: Rc<RefCell<Option<QueryLayout>>>,
+    pub(super) dragging: bool,
+    pub(super) owner: u64,
+    pub(super) filter: project_file_filter::Rule,
     pub(super) marked_versions: HashMap<PathBuf,u32>,
     pub(super) mark_revision: Option<(u64, usize, version_mark::Rule)>,
     project: Option<u64>,
@@ -25,6 +35,10 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            layout: Default::default(),
+            dragging: false,
+            owner: 0,
+            filter: Default::default(),
             marked_versions: HashMap::new(),
             mark_revision: None,
             project: None,
@@ -249,7 +263,7 @@ impl Schnauz {
         self.refresh_file_search(cx);
         self.file_search.restore_selection = Some(kept);
     }
-    fn restore_search_selection(&mut self, done: bool, cx: &mut Context<Self>) {
+    pub(super) fn restore_search_selection(&mut self, done: bool, cx: &mut Context<Self>) {
         let Some((wanted, anchor)) = &self.file_search.restore_selection else {
             return;
         };
@@ -290,6 +304,9 @@ impl Schnauz {
         }
     }
     pub(super) fn refresh_file_search(&mut self, cx: &mut Context<Self>) {
+        self.start_result_tab();
+        self.file_search.filter = self.projects.sidebar().file_filter.clone();
+        self.file_search.owner = self.active_tab().id;
         self.file_search.project = self.projects.active;
         self.file_search.history_recorded = false;
         self.file_search.history_pos = None;
@@ -301,8 +318,10 @@ impl Schnauz {
             .scroll
             .scroll_to_item(0, ScrollStrategy::Top);
         let pane = self.active_pane;
-        self.tab_mut(pane).selection.clear();
-        self.tab_mut(pane).anchor = None;
+        if self.tab(pane).result_tab {
+            self.tab_mut(pane).selection.clear();
+            self.tab_mut(pane).anchor = None;
+        }
         self.cancel_unused_previews();
         self.search_gen = self.search_gen.wrapping_add(1);
         let generation = self.search_gen;
@@ -338,6 +357,7 @@ impl Schnauz {
         let cancel = Arc::new(AtomicBool::new(false));
         self.file_search.cancel = cancel.clone();
         self.file_search.busy = true;
+        let owner = self.file_search.owner;
         let history_project = self.file_search.project;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1200)).await;
@@ -393,25 +413,30 @@ impl Schnauz {
                 let done = complete || disconnected;
                 let active = this
                     .update(cx, |this, cx| {
-                        if this.search_gen != generation || !this.palette_open {
+                        // The token identifies this exact query even across tab moves.
+                        let foreground = this.palette_open && Arc::ptr_eq(&this.file_search.cancel, &cancel);
+                        let (state, items) = if foreground {
+                            (&mut this.file_search, &mut this.palette_items)
+                        } else if let Some(saved) = this.find_tab_mut(owner)
+                            .and_then(|tab| tab.parked_search.as_mut())
+                            .filter(|s| Arc::ptr_eq(&s.state.cancel, &cancel)) {
+                            (&mut saved.state, &mut saved.items)
+                        } else {
                             return false;
-                        }
+                        };
                         for update in updates {
-                            this.file_search.progress = update.progress;
-                            this.palette_items
-                                .extend(update.hits.into_iter().map(|hit| PaletteItem {
-                                    title: path_label(&hit.path),
-
-                                    action: Action::Open(hit.path, hit.is_dir),
-                                    is_dir: hit.is_dir,
-                                }));
+                            state.progress = update.progress;
+                            items.extend(update.hits.into_iter().map(|hit| PaletteItem {
+                                title: path_label(&hit.path),
+                                action: Action::Open(hit.path, hit.is_dir),
+                                is_dir: hit.is_dir,
+                            }));
                         }
-                        this.restore_search_selection(done, cx);
-                        this.file_search.busy = !done;
+                        state.busy = !done;
                         if disconnected && !complete {
-                            this.file_search.error =
-                                Some("Search stopped before completing.".into());
+                            state.error = Some("Search stopped before completing.".into());
                         }
+                        if foreground { this.restore_search_selection(done, cx); }
                         cx.notify();
                         true
                     })
@@ -428,15 +453,57 @@ impl Schnauz {
         .detach();
     }
 
+    pub(super) fn query_pointer(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let layout = self.file_search.layout.borrow();
+        let Some(layout) = layout.as_ref() else {
+            return;
+        };
+        let byte = layout
+            .line
+            .closest_index_for_x(position.x - layout.bounds.left() + px(layout.offset));
+        let Some(prefix) = self.query.get(..byte.min(self.query.len())) else {
+            return;
+        };
+        let index = prefix.chars().count();
+        if extend {
+            self.query_anchor.get_or_insert(self.query_cursor);
+        } else {
+            self.query_anchor = None;
+        }
+        self.query_cursor = index;
+        cx.notify();
+    }
+
     pub(super) fn render_file_search(&self, cx: &Context<Self>) -> AnyElement {
         let t = theme();
         let active = self.palette_open && self.file_search.editing;
         let mut input = div()
+            .id("search-query-text")
+            .relative()
             .flex()
+            .items_center()
             .min_w_0()
             .flex_1()
+            .h_full()
             .overflow_hidden()
-            .whitespace_nowrap();
+            .whitespace_nowrap()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.focus_file_search(false, window, cx);
+                    if !this.query.is_empty() {
+                        this.query_pointer(ev.position, ev.modifiers.shift, cx);
+                        this.file_search.dragging = true;
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation());
         if self.query.is_empty() {
             input =
                 input
@@ -446,23 +513,77 @@ impl Schnauz {
                     } else {
                         "Search text…"
                     });
-        } else if active {
-            if let Some((lo, hi)) = self.query_sel() {
-                let (a, b) = (self.query_byte(lo), self.query_byte(hi));
-                input = input
-                    .child(self.query[..a].to_owned())
-                    .child(
-                        div()
-                            .bg(Theme::alpha(t.accent, 0x55))
-                            .child(self.query[a..b].to_owned()),
-                    )
-                    .child(self.query[b..].to_owned());
-            } else {
-                let b = self.query_byte(self.query_cursor);
-                input = input.child(format!("{}│{}", &self.query[..b], &self.query[b..]));
-            }
         } else {
-            input = input.child(self.query.clone());
+            let text = self.query.clone();
+            let layout = self.file_search.layout.clone();
+            let cursor = self.query_byte(self.query_cursor);
+            let selection = self
+                .query_sel()
+                .filter(|_| active)
+                .map(|(a, b)| (self.query_byte(a), self.query_byte(b)));
+            input = input.child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let text: SharedString = text.into();
+                        let run = gpui::TextRun {
+                            len: text.len(),
+                            font: window.text_style().font(),
+                            color: rgb(t.text).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(
+                            text,
+                            px(UI_SMALL_FONT_SIZE),
+                            &[run],
+                            None,
+                        );
+                        let previous = layout.borrow().as_ref().map_or(0., |l| l.offset);
+                        let offset = path_editor::caret_offset(
+                            previous,
+                            f32::from(line.x_for_index(cursor)),
+                            f32::from(line.width),
+                            f32::from(bounds.size.width),
+                        );
+                        *layout.borrow_mut() = Some(QueryLayout {
+                            bounds,
+                            line: line.clone(),
+                            offset,
+                        });
+                        (line, offset)
+                    },
+                    move |bounds, (line, offset), window, cx| {
+                        let origin = point(
+                            bounds.left() - px(offset),
+                            bounds.top() + (bounds.size.height - px(17.)) / 2.,
+                        );
+                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                            if let Some((lo, hi)) = selection {
+                                window.paint_quad(gpui::fill(
+                                    Bounds::new(
+                                        point(origin.x + line.x_for_index(lo), origin.y),
+                                        size(line.x_for_index(hi) - line.x_for_index(lo), px(17.)),
+                                    ),
+                                    Theme::alpha(t.accent, 0x55),
+                                ));
+                            }
+                            let _ = line.paint(origin, px(17.), window, cx);
+                            if !active {
+                                return;
+                            }
+                            window.paint_quad(gpui::fill(
+                                Bounds::new(
+                                    point(origin.x + line.x_for_index(cursor), origin.y),
+                                    size(px(1.5), px(17.)),
+                                ),
+                                rgb(t.text),
+                            ));
+                        });
+                    },
+                )
+                .size_full(),
+            );
         }
         let mut scopes = div()
             .relative()
@@ -610,7 +731,6 @@ impl Schnauz {
         self.file_search.editing = false;
         self.file_search.restore_selection = None;
         window.focus(&self.focus);
-        // Keep the established search behavior: opening ends the search first.
         if ev.click_count() >= 2 && !ev.modifiers().modified() {
             self.pending_click_rename = None;
             self.open_search_result(cx);
@@ -636,8 +756,11 @@ impl Schnauz {
         };
         let Action::Open(path, is_dir) = item.action.clone();
         let pane = self.file_search.pane;
-        self.close_palette(cx);
-        self.open_path(pane, path, is_dir, cx);
+        if is_browsable_folder(&path, is_dir) {
+            self.open_result_folder(path, None, cx);
+        } else {
+            self.open_path(pane, path, is_dir, cx);
+        }
     }
 
     fn search_result_menu(
@@ -705,22 +828,36 @@ impl Schnauz {
         cx.notify();
     }
 
+    fn visible_search(&self, pane: usize) -> (&State, &[PaletteItem], &str) {
+        if let Some(saved) = &self.tab(pane).parked_search {
+            (&saved.state, &saved.items, &saved.query)
+        } else {
+            (&self.file_search, &self.palette_items, &self.query)
+        }
+    }
+
+    pub(super) fn focus_result_pane(&mut self, pane: usize, cx: &mut Context<Self>) {
+        self.active_pane = pane;
+        self.sync_search_tab(cx);
+    }
+
     /// Results occupy the file pane; only visible rows request native icons.
-    pub(super) fn render_file_results(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_file_results(&self, pane: usize, cx: &Context<Self>) -> AnyElement {
         let t = theme();
-        let summary = if let Some(error) = &self.file_search.error {
+        let (state, items, query) = self.visible_search(pane);
+        let summary = if let Some(error) = &state.error {
             error.clone()
-        } else if self.query.trim().is_empty() {
+        } else if query.trim().is_empty() {
             "Type to search · spaces mean AND · .txt matches the extension".into()
-        } else if self.file_search.stopped {
-            format!("Search stopped · {} results kept", self.palette_items.len())
-        } else if self.file_search.busy {
+        } else if state.stopped {
+            format!("Search stopped · {} results kept", items.len())
+        } else if state.busy {
             format!(
                 "Searching… {} found · {} items checked",
-                self.palette_items.len(),
-                self.file_search.progress.scanned
+                items.len(),
+                state.progress.scanned
             )
-        } else if self.file_search.progress.limited {
+        } else if state.progress.limited {
             format!(
                 "{}+ results · add more words to narrow your search",
                 file_search::RESULT_LIMIT
@@ -728,16 +865,16 @@ impl Schnauz {
         } else {
             format!(
                 "{} result{}",
-                self.palette_items.len(),
-                if self.palette_items.len() == 1 {
+                items.len(),
+                if items.len() == 1 {
                     ""
                 } else {
                     "s"
                 }
             )
         };
-        let pane = self.file_search.pane;
-        let scroll = self.file_search.scroll.clone();
+
+        let scroll = state.scroll.clone();
         let has_selection = !self.tab(pane).selection.is_empty();
         let mut panel = div()
             .flex()
@@ -766,31 +903,32 @@ impl Schnauz {
                             .text_color(rgb(t.text_muted))
                             .child(format!(
                                 "{} · {}",
-                                if self.file_search.scope == Scope::Drive {
+                                if state.scope == Scope::Drive {
                                     "Drive"
                                 } else {
                                     "Current Folder + subfolders"
                                 },
-                                display_path(&self.file_search.root)
+                                display_path(&state.root)
                             )),
                     )
                     .when(has_selection, |bar| {
                         bar.child(
                             div()
-                                .id("search-show-folder")
+                                .id(("search-show-folder",pane))
                                 .flex_none()
                                 .cursor_pointer()
                                 .text_color(rgb(t.accent))
                                 .hover(|s| s.text_color(rgb(t.text)))
                                 .child("Show in Folder")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.focus_result_pane(pane, cx);
                                     this.activate_selection(cx)
                                 })),
                         )
                     })
                     .child(
                         div()
-                            .id("search-done")
+                            .id(("search-done",pane))
                             .flex_none()
                             .cursor_pointer()
                             .text_color(rgb(t.text_muted))
@@ -798,7 +936,10 @@ impl Schnauz {
                             .hover(|s| s.text_color(rgb(t.text)))
                             .tooltip(tip("Close search (Esc)"))
                             .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.close_palette(cx)),
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.focus_result_pane(pane, cx);
+                                    this.dismiss_search(cx);
+                                }),
                             ),
                     ),
             )
@@ -818,13 +959,14 @@ impl Schnauz {
                     .child(div().flex_1().min_w_0().child("Name"))
                     .child(div().flex_1().min_w_0().child("Location")),
             );
-        if !self.palette_items.is_empty() {
+        if !items.is_empty() {
             panel = panel.child(div().relative().flex_1().min_h_0()
-                .child(uniform_list("file-search-results",self.palette_items.len(),cx.processor(move|this,range:std::ops::Range<usize>,_,cx| {
+                .child(uniform_list(("file-search-results",pane),items.len(),cx.processor(move|this,range:std::ops::Range<usize>,_,cx| {
                     let width = this.browser_width(pane).max(1.);
                     let cell_width = ((width-36.)/2.).max(0.);
                     range.filter_map(|i| {
-                        let item = this.palette_items.get(i)?;
+                        let (state, items, _) = this.visible_search(pane);
+                        let item = items.get(i)?;
                         let Action::Open(path,is_dir) = &item.action;
                         let selected = this.tab(pane).selection.contains(path);
                         let location = path.parent().map(display_path).unwrap_or_default();
@@ -840,18 +982,21 @@ impl Schnauz {
                                 .child(div().id(("search-entry-name",i)).flex_1().min_w_0().flex()
                                     .when(this.quick_find_matches(pane, &item.title), |d| d.rounded_sm().bg(Theme::alpha(CHROME_HIGHLIGHT, 0x38)))
                                     .child(rename_ui::marked_entry_name(&item.title,this.rename_text(pane,path,cx),
-                                        this.file_search.marked_versions.get(path).copied(),matches!(cloud,CloudSync::Syncing|CloudSync::SyncError)))
+                                        state.marked_versions.get(path).copied(),matches!(cloud,CloudSync::Syncing|CloudSync::SyncError)))
                                     .on_click(cx.listener(move|this,ev:&ClickEvent,window,cx| {
+                                        this.focus_result_pane(pane, cx);
                                         this.click_search_entry(i,true,ev,window,cx);
                                         this.suppress_entry_click = true;
                                     })))
                                 .children(cloud_status_icon(cloud,14.)))
                             .child(div().flex_none().w(px(cell_width)).min_w_0().truncate().text_color(rgb(t.text_muted)).child(location))
                             .on_click(cx.listener(move|this,ev:&ClickEvent,window,cx| {
+                                this.focus_result_pane(pane, cx);
                                 this.click_search_entry(i,false,ev,window,cx);
                             }))
                             .on_mouse_down(MouseButton::Right,cx.listener(move|this,ev:&MouseDownEvent,window,cx| {
                                 window.focus(&this.focus);
+                                this.focus_result_pane(pane, cx);
                                 this.search_result_menu(i,f32::from(ev.position.x),f32::from(ev.position.y),ev.modifiers.platform,cx);
                                 cx.stop_propagation();
                             })))
@@ -868,18 +1013,18 @@ impl Schnauz {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(t.text_muted))
-                    .child(if self.query.trim().is_empty() {
+                    .child(if query.trim().is_empty() {
                         "Search this folder by name or text."
-                    } else if self.file_search.busy {
+                    } else if state.busy {
                         "Searching…"
-                    } else if self.file_search.stopped {
+                    } else if state.stopped {
                         "No results found before stopping."
                     } else {
                         "No matching files or folders."
                     }),
             );
         }
-        if self.file_search.progress.unreadable > 0 {
+        if state.progress.unreadable > 0 {
             panel = panel.child(
                 div()
                     .flex_none()

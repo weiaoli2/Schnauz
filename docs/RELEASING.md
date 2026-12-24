@@ -1,7 +1,13 @@
 # Building a Schnauz release
 
 Official repository: https://github.com/weiaoli2/Schnauz (public).
-Current published release: **V1 / v1.0.1**. Previous: **v0.9.30**.
+## 1.0.16 — SSH uploads and search tabs
+
+Use the universal prerelease workflow below with the two compatibility
+filenames, exact MPL sources and checksums. The previous public version is
+[1.0.11](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.11).
+Keep the signed local update in the pending slot until a deliberate quit.
+Live SSH, search and terminal checks remain manual.
 
 ## Published V1 — 1.0.1
 

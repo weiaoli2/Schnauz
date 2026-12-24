@@ -17,7 +17,7 @@ pub(super) fn capture_panes_layout(source: &[Pane], source_active: usize, source
             let extra = append.filter(|(p, _)| *p == index).map(|(_, tab)| tab);
             let selected = if extra.is_some() { pane.tabs.len() } else { pane.active };
             for (tab_index, tab) in pane.tabs.iter().chain(extra).enumerate() {
-                if skip == Some(tab.id) { continue; }
+                if skip == Some(tab.id) || (tab.result_tab && tab.terminal.is_none()) { continue; }
                 if tab.remote.is_some() && tab.terminal.as_ref().and_then(|s| s.ssh.as_ref()).is_some() {
                     if tab_index <= selected { active = tabs.len(); }
                     tabs.push(tab.terminal.as_ref().unwrap().ssh.as_ref().unwrap().saved_local());
@@ -417,7 +417,6 @@ impl Schnauz {
         self.project_dialog_error = self.project_load_error.clone();
         self.context_menu = None;
         self.sidebar_menu = None;
-        self.close_palette(cx);
         cx.notify();
     }
 
@@ -528,7 +527,7 @@ impl Schnauz {
         self.delete_generation = self.delete_generation.wrapping_add(1);
         let id = self.projects.active;
         self.clear_file_drag(cx);
-        self.close_palette(cx);
+        self.park_search(cx);
         self.activate_project_sidebar(cx);
         self.server_dialog = None;
         self.ssh_ask = false;
@@ -1230,7 +1229,7 @@ impl Schnauz {
         let network_status=self.network_status.as_deref().or_else(||tab.network_loading.then_some("Loading network folder…"));
         let ssh_status = tab.remote.as_ref().and_then(|server| tab.ssh_progress.as_ref().filter(|p| p.pending()).map(|p| p.label(server)));
         let drag_status = self.file_drag.label();
-        let status = drag_status.as_deref().map(|text| (text, false)).or_else(|| network_status.map(|text|(text,false))).or_else(|| ssh_status.as_deref().map(|text| (text, false))).or_else(|| self.notice.as_deref().map(|text| (text, false)))
+        let status = self.upload_error.as_deref().map(|text| (text, true)).or_else(|| drag_status.as_deref().map(|text| (text, false))).or_else(|| network_status.map(|text|(text,false))).or_else(|| ssh_status.as_deref().map(|text| (text, false))).or_else(|| self.notice.as_deref().map(|text| (text, false)))
             .or_else(|| self.remote_error.as_deref().map(|text| (text, true)))
             .or_else(|| self.file_search.stopped.then_some(("Search stopped · Results may be incomplete", false)));
         let left = div().flex_1().min_w_0().flex().items_center().gap_3().overflow_hidden()
@@ -1251,8 +1250,8 @@ impl Schnauz {
                         div().id("footer-remote-dismiss").flex_none().size(px(16.))
                             .flex().items_center().justify_center().rounded_sm().cursor_pointer()
                             .hover(|d| d.bg(rgba(0xffffff33))).child("×")
-                            .tooltip(tip("Dismiss connection error"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| { this.remote_error = None; cx.notify(); }))
+                            .tooltip(tip("Dismiss error"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| { if this.upload_error.take().is_none() { this.remote_error = None; } cx.notify(); }))
                     ))
             }).map(IntoElement::into_any_element)));
         let right = div().flex_1().min_w_0().flex().items_center().justify_end().gap_3()

@@ -354,9 +354,24 @@ fn check_video(window: gpui::WindowHandle<Fixture>, cx: &mut App) {
             session
         }).unwrap();
         assert!(start.elapsed()<Duration::from_secs(2),"Native media attachment cannot wait for file information");
+        let native_window = window.update(cx, |_, w, _| {
+            let parent = unsafe { &*ns_view_ptr(w).unwrap().cast::<objc2_app_kit::NSView>() };
+            parent.window().unwrap()
+        }).unwrap();
+        let assert_browser_responder = |cx: &mut App| {
+            window.update(cx, |_, w, _| {
+                let parent = unsafe { &*ns_view_ptr(w).unwrap().cast::<objc2_app_kit::NSView>() };
+                assert!(native_window.firstResponder().is_some_and(|r| r.isEqual(Some(parent))));
+            }).unwrap();
+        };
+        session.focus_fixture_control();
+        session.release_focus();
+        assert_browser_responder(cx);
+        session.focus_fixture_control();
         window.update(cx,|f,_,cx|f.browser.update(cx,|b,cx| {b.tab_mut(b.active_pane).selection.clear();cx.notify();})).unwrap();
         for _ in 0..2 { cx.update_window(*window,|_,w,cx|{w.refresh();w.draw(cx).clear();}).unwrap(); }
         session.check_deactivated();
+        assert_browser_responder(cx);
     }
     println!("PASS synthetic MP4/AAC immediate native player attachment, compact unmuted/paused audio controls and selection-change cleanup without waiting for file metadata");
 }

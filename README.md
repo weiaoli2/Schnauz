@@ -29,9 +29,9 @@ you need close at hand and expensive work started only when you ask for it.
 | **Paste a path and get there** | Paste a folder path into the file browser to open it. Paste a file path to open its folder and select the file. Text inputs and the terminal keep ordinary paste. |
 | **Todoist in context** | See, add and complete tasks for the matching project. Detach one floating task window, keep just the first task visible, or dock it in another browser window. |
 | **SSH in the current folder** | Start an interactive terminal directly in an SSH folder, or follow directories from `ssh host`. Existing authenticated transports can be reused without replacing their running sessions. |
-| **Visible copy progress** | A compact footer bar shows local and SSH copy progress, the current file and cancellation, without covering your files. |
+| **Visible copy progress** | A compact footer bar shows local and SSH copy progress, the current file and cancellation, without covering your files. SSH uploads keep both copies when names match, adding a number before the extension. |
 | **Smooth file dragging** | Hover a tab or folder to open it during a drag. Move normally, or hold Command to copy with a green + and a clear item count. |
-| **Focused search** | Start in the current folder. Search filenames or text-file contents, combine words, and stop a scan whenever you want. Results stay in the file pane. |
+| **Focused search** | Start in the current folder. Search filenames or text-file contents, combine words, and stop a scan whenever you want. Each search opens in its own tab. Show in Folder keeps the results available. |
 | **Useful previews** | Select and copy text, inspect photos, and play muted-by-default video. Resize the preview and remember it with the folder view. |
 | **Your own folder views** | List or Icons. Choose, resize and reorder columns. Save per-folder layouts or apply one to a folder tree. |
 | **Cloud awareness** | Nextcloud/iCloud identity, cloud badges and optional direct Nextcloud sharing, links and supported file locks. |
@@ -48,16 +48,16 @@ Folder preferences live in central settings, rather than scattering configuratio
 files through your projects. Todoist and Nextcloud are optional; their credentials
 stay in macOS Keychain.
 
-## Download for Mac — 1.0.11
+## Download for Mac — 1.0.16
 
 **macOS 14 Sonoma or later.** One universal app runs natively on Apple Silicon
 (M1 and newer) and Intel:
 
-**[Download Schnauz for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.11/Schnauz-1.0.11-macos-universal.dmg)**
+**[Download Schnauz for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.16/Schnauz-1.0.16-macos-universal.dmg)**
 
 For an update, finish any terminal/SSH work and **quit Schnauz before replacing it**.
 Open the disk image and drag **Schnauz.app** to **Applications**. Checksums and
-release notes accompany the [release](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.11).
+release notes accompany the [release](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.16).
 Explore the app on [TechGuyZone](https://techguyzone.com/apps/).
 
 This is an **early preview**, signed with an Apple Development certificate and

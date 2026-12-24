@@ -2,7 +2,7 @@
 use super::*;
 use crate::native_preview::frames;
 use objc2::{class, msg_send, rc::Retained};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::cell::Cell;
 
@@ -136,6 +136,17 @@ impl Session {
         let rate: f32 = unsafe { msg_send![&*self.player, rate] };
         assert_eq!(rate, 0.);
     }
+    #[cfg(feature = "ui-checks")]
+    pub(super) fn focus_fixture_control(&self) {
+        let control = objc2_app_kit::NSTextView::initWithFrame(
+            objc2_app_kit::NSTextView::alloc(objc2::MainThreadMarker::new().unwrap()),
+            NSRect::new(NSPoint::new(0., 0.), NSSize::new(30., 20.)),
+        );
+        self.view.addSubview(&control);
+        let window = self.clip.window().unwrap();
+        assert!(window.makeFirstResponder(Some(&control)));
+        assert!(self.focused(), "The media preview must recognize focus on an embedded control");
+    }
     fn new(path: PathBuf) -> Option<Rc<Self>> {
         let mtm = objc2::MainThreadMarker::new()?;
         let muted = !is_audio(&path);
@@ -239,9 +250,35 @@ impl Session {
         }
         self.refresh();
     }
+    fn focused_window(&self) -> Option<Retained<NSWindow>> {
+        let window = self.clip.window()?;
+        let mut responder = window.firstResponder();
+        while let Some(candidate) = responder {
+            // The responder can be an inline control rather than AVPlayerView.
+            if let Some(view) = candidate.downcast_ref::<NSView>() {
+                return view.isDescendantOf(&self.clip).then_some(window);
+            }
+            responder = unsafe { candidate.nextResponder() };
+        }
+        None
+    }
+    pub(super) fn focused(&self) -> bool {
+        self.focused_window().is_some()
+    }
+    pub(super) fn release_focus(&self) {
+        if let Some(window) = self.focused_window() {
+            if let Some(parent) = unsafe { self.clip.superview() } {
+                window.makeFirstResponder(Some(&parent));
+            }
+        }
+    }
+    fn hide(&self) {
+        self.release_focus();
+        self.clip.setHidden(true);
+    }
     fn block(&self, blocked: bool) {
         if self.blocked.replace(blocked) != blocked && blocked {
-            self.clip.setHidden(true);
+            self.hide();
             unsafe {
                 let _: () = msg_send![&*self.player, pause];
             }
@@ -249,7 +286,7 @@ impl Session {
     }
     pub(super) fn deactivate(&self) {
         self.active.set(false);
-        self.clip.setHidden(true);
+        self.hide();
         unsafe {
             let _: () = msg_send![&*self.player, pause];
         }
@@ -257,12 +294,12 @@ impl Session {
     }
     fn paint(&self, bounds: Bounds<gpui::Pixels>, window: &mut Window) {
         if !self.active.get() || self.blocked.get() || self.state.get().failed {
-            self.clip.setHidden(true);
+            self.hide();
             return;
         }
         let visible = bounds.intersect(&window.content_mask().bounds);
         if visible.size.width <= px(1.) || visible.size.height <= px(1.) {
-            self.clip.setHidden(true);
+            self.hide();
             return;
         }
         let Some(ptr) = ns_view_ptr(window) else {

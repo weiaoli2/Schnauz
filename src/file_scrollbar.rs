@@ -5,6 +5,8 @@ impl Schnauz {
     fn file_scroll_handle(&self, pane: usize) -> UniformListScrollHandle {
         if self.search_in_pane(pane) {
             self.file_search.scroll.clone()
+        } else if let Some(saved) = &self.tab(pane).parked_search {
+            saved.state.scroll.clone()
         } else {
             self.tab(pane).scroll_handle.clone()
         }
@@ -118,6 +120,9 @@ impl Schnauz {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus);
+                    if this.tab(pane).parked_search.is_some() {
+                        this.focus_result_pane(pane, cx);
+                    }
                     this.begin_scroll_drag(pane, f32::from(event.position.y));
                     cx.stop_propagation();
                     cx.notify();

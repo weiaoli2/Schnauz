@@ -1,5 +1,12 @@
 # Schnauz
 
+- Oliver clarified the test workflow on 2026-12-24. Collect intermediate
+  changes. When the next step is Oliver testing Schnauz, prepare and verify
+  a signed universal update for ./update.sh without asking again. This
+  supersedes earlier instructions to wait for an explicit build request.
+  Leave installation, quitting and runtime QA to Oliver. Preserve live
+  sessions and rollback builds. Commits and publication still require approval.
+
 - Oliver requested a local test build on 2026-11-22 for the Todoist header,
   minimum-width and refresh changes. Signed universal 1.0.11 is verified
   and staged for `./update.sh` after deliberate quit. The installed bundle

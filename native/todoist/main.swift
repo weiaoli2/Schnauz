@@ -61,7 +61,7 @@ struct TDResult: Encodable {
   }
   stack.setFrameSize(NSSize(width: 390, height: CGFloat(values.count * 57)))
   alert.accessoryView = stack
-  NSApp.activate(ignoringOtherApps: true)
+  NSApp.activate()
   guard alert.runModal() == .alertFirstButtonReturn else { return nil }
   return inputs.map(\.stringValue)
 }
@@ -105,7 +105,7 @@ struct TDResult: Encodable {
     self.window = window
     window.center()
     window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
   }
   func start() throws {
     let stored = try TDStore.load(file)
@@ -150,7 +150,7 @@ struct TDResult: Encodable {
         "Your projects and tasks stay in Todoist. Schnauz removes its local access; it does not revoke a personal token that other apps may use."
       alert.addButton(withTitle: "Disconnect")
       alert.addButton(withTitle: "Cancel")
-      NSApp.activate(ignoringOtherApps: true)
+      NSApp.activate()
       guard alert.runModal() == .alertFirstButtonReturn else {
         cancel()
         return
@@ -233,7 +233,7 @@ struct TDResult: Encodable {
         "\($0.element.display_path ?? $0.element.name) (\($0.offset + 1))"
       })
     alert.accessoryView = picker
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
     while true {
       let choice = alert.runModal()
       if choice == .alertFirstButtonReturn { return projects[picker.indexOfSelectedItem] }
@@ -308,7 +308,7 @@ struct TDResult: Encodable {
         message = savedTask == nil ? detail : "Task saved. Reminder options failed: \(detail) Retry options will not create another task."
         if let delay = problem?.retryAfter {
           progress("Waiting \(delay)s before retrying Todoist…")
-          do { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) } catch { cancel() }
+          do { try await Task.sleep(for: .seconds(delay)) } catch { cancel() }
           window?.orderOut(nil); window = nil
         }
       }

@@ -85,7 +85,7 @@ impl Schnauz {
             this.close_sidebar_menu(cx);
             window.focus(&this.focus);
             if this.palette_open {
-                this.close_palette(cx);
+                this.park_search(cx);
             }
             if tab_folder.network.is_some() {this.active_pane=pane;this.open_network_favourite(tab_folder.clone(),false,false,cx);return;}
             let tab = Tab::at_location(tab_folder.path.clone(), tab_folder.server.clone());

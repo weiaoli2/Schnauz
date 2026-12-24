@@ -511,17 +511,18 @@ struct NCLogin {
     else { throw NCFailure.message("Nextcloud returned an invalid login response.") }
     return NCLogin(server: server, login: login, poll: endpoint, token: token)
   }
-  func wait(transport: NCTransport, pollDelay: UInt64 = 2_000_000_000) async throws -> (
+  func wait(transport: NCTransport, pollDelay: Duration = .seconds(2)) async throws -> (
     URL, String, String
   ) {
-    let deadline = Date().addingTimeInterval(20 * 60)
-    while Date() < deadline {
+    let clock = ContinuousClock()
+    let deadline = clock.now + .seconds(20 * 60)
+    while clock.now < deadline {
       try Task.checkCancellation()
       let (data, status) = try await transport.request(
         poll, method: "POST", body: NCPaths.form(["token": token]),
         headers: ["Content-Type": "application/x-www-form-urlencoded"])
       if status == 404 {
-        try await Task.sleep(nanoseconds: pollDelay)
+        try await clock.sleep(for: pollDelay)
         continue
       }
       try NCTransport.check(status)

@@ -4706,7 +4706,7 @@ dependencies = [
 
 [[package]]
 name = "schnauz"
-version = "1.0.11"
+version = "1.0.16"
 dependencies = [
  "chrono",
  "futures",

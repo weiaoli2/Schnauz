@@ -104,6 +104,7 @@ mod ssh_sync;
 mod ssh_connection;
 mod remote_listing;
 mod remote_links;
+mod remote_upload;
 mod quick_find;
 mod project_name_editor;
 mod time_tracking;
@@ -113,6 +114,7 @@ mod file_scrollbar;
 use remote_listing::parse as parse_sftp_ls;
 mod file_search;
 mod search_ui;
+mod search_tabs;
 mod space_map;
 mod space_ui;
 mod cache;
@@ -927,6 +929,10 @@ impl SortKey {
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Tab {
+    result_tab: bool,
+    parked_search: Option<Box<search_tabs::Parked>>,
+    pending_reveal: Option<PathBuf>,
+    return_to_search: Option<u64>,
     id: u64,
     current_dir: PathBuf,
     terminal: Option<schnauz_terminal::Session>,
@@ -1005,6 +1011,9 @@ impl Tab {
     }
 
     fn change_directory(&mut self, dir: PathBuf) {
+        self.pending_reveal = None;
+        self.parked_search = None;
+        self.result_tab = false;
         if let Some(location)=self.network.as_ref() {
             self.network=location.at_path(&dir);
         }
@@ -1150,6 +1159,10 @@ impl Tab {
         // Constructors never touch the filesystem, including restored/parked tabs.
         let listing_dirty = remote.is_none() && network.is_none();
         let mut tab = Tab {
+            result_tab: false,
+            parked_search: None,
+            pending_reveal: None,
+            return_to_search: None,
             id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
             current_dir: dir.clone(),
             terminal: None,
@@ -1393,6 +1406,7 @@ struct Schnauz {
     hovered: Option<(usize, PathBuf)>,
     /// Last SFTP error, shown in the fixed footer until dismissed.
     remote_error: Option<String>,
+    upload_error: Option<String>,
     /// Cloud files with a download/evict in flight — shown with the syncing
     /// badge until the operation finishes and the listing is re-read.
     cloud_busy: HashSet<PathBuf>,
@@ -1685,6 +1699,7 @@ impl Schnauz {
             preview_page: 0,
             hovered: None,
             remote_error: None,
+            upload_error: None,
             cloud_busy: HashSet::new(),
             cloud_rename_check: false,
             notice: None,
@@ -2093,23 +2108,21 @@ impl Schnauz {
         let use_system = prefs().ssh_use_system;
         let prog = Arc::new(JobProgress::default());
         *prog.network.lock().unwrap() = Some(transfer_status::Meter::default());
+        self.upload_error = None;
         let id = self.begin_file_job(format!("Copying {} to {}", items_label(locals.len()), server.name), prog.clone(), cx);
         cx.spawn(async move |this, cx| {
             let destination = remote_dir.clone();
             let result = workers::result("schnauz-sftp-transfer",move || {
-                let mut commands = Vec::new();
-                for local in locals {
-                    let name = local.file_name().ok_or("Invalid source filename")?;
-                    let dest = destination.join(name);
-                    commands.push(format!("put {}{} {}", if local.is_dir() {"-R "} else {""}, sftp_path_arg(local.to_str().ok_or("Unsupported local path")?)?, sftp_path_arg(dest.to_str().ok_or("Unsupported remote path")?)?));
-                }
-                transfer_status::sftp(&server, &commands.join("\n"), use_system, &prog)
+                remote_upload::upload(&server, &destination, locals, use_system, &prog)
             }).await;
             let _ = this.update(cx, |this, cx| {
                 this.jobs.retain(|job| job.id != id);
                 match result {
-                    Ok(()) => { this.remote_error = None; this.set_notice("Copy complete · 100%".into(), cx); }
-                    Err(e) => { this.notice = None; this.remote_error = Some(e); }
+                    Ok(message) => this.set_notice(message, cx),
+                    Err(e) => {
+                        this.notice = None;
+                        this.upload_error = Some(e);
+                    }
                 }
                 if pane < this.panes.len() && this.tab(pane).id == tab_id && this.tab(pane).current_dir == remote_dir { this.reload_pane(pane, cx); }
                 cx.notify();
@@ -5410,7 +5423,7 @@ impl Schnauz {
         if self.search_in_pane(self.active_pane) && !self.file_search.editing {
             self.focus_file_search(false, window, cx); return;
         }
-        if self.palette_open { self.close_palette(cx); }
+        if self.palette_open { self.dismiss_search(cx); }
         else { self.focus_file_search(true, window, cx); }
     }
 
@@ -5424,13 +5437,17 @@ impl Schnauz {
         }
         self.file_search.cancel();
         let pane = self.file_search.pane;
-        if pane < self.panes.len() && self.pane(pane).active == self.file_search.tab {
-            let tab = self.tab_mut(pane);
-            tab.selection.clear();
-            tab.anchor = None;
+        if pane < self.panes.len() && self.tab(pane).id == self.file_search.owner {
+            if self.tab(pane).result_tab {
+                self.tab_mut(pane).result_tab = false;
+                self.tab_mut(pane).listing_dirty = true;
+                let tab = self.tab_mut(pane);
+                tab.selection.clear();
+                tab.anchor = None;
+            }
         }
-        self.file_search.scope = file_search::Scope::CurrentFolder;
-        self.file_search.mode = file_search::Mode::File;
+        self.file_search = search_ui::State::default();
+        self.palette_items.clear();
         self.query.clear();
         self.query_cursor = 0;
         self.query_anchor = None;
@@ -5458,23 +5475,11 @@ impl Schnauz {
         cx.notify();
     }
 
-    /// Enter reveals a search hit through the existing folder-navigation path.
     fn activate_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.palette_items.get(self.selected) else {
-            return;
-        };
-        let Action::Open(path, is_dir) = item.action.clone();
-        self.remember_file_search(cx);
-        self.close_palette(cx);
-        if is_browsable_folder(&path, is_dir) {
-            self.navigate_to(path, cx);
-        } else if let Some(parent) = path.parent() {
-            let pane = self.active_pane;
-            if self.tab(pane).entry_filter == EntryFilter::Folders {
-                self.tab_mut(pane).set_entry_filter(EntryFilter::All);
-            }
-            self.navigate_to(parent.to_path_buf(), cx);
-            self.reveal_in_pane(self.active_pane, path, cx);
+        let Some(item) = self.palette_items.get(self.selected) else { return; };
+        let Action::Open(path, _) = item.action.clone();
+        if let Some(parent) = path.parent() {
+            self.open_result_folder(parent.to_path_buf(), Some(path), cx);
         }
     }
 
@@ -5746,7 +5751,7 @@ impl Schnauz {
         // focus and enables selection, previews and copying.
         if self.search_in_pane(self.active_pane) && !self.file_search.editing {
             match key {
-                "escape" => self.close_palette(cx),
+                "escape" => self.dismiss_search(cx),
                 "down" => self.move_selection(1, cx),
                 "up" => self.move_selection(-1, cx),
                 "enter" => self.activate_selection(cx),
@@ -5767,7 +5772,7 @@ impl Schnauz {
         let kc = canon_keystroke(ks);
         if let Some(action) = keymap().action_for(&kc) {
             // Palette editing actions are handled inside the palette block only.
-            if !action.is_palette() && (!self.palette_open || action == KeyAction::CommandPalette) {
+            if !action.is_palette() && (!self.palette_open || matches!(action, KeyAction::CommandPalette | KeyAction::NewTab | KeyAction::CloseTab)) {
                 self.run_key_action(action, window, cx);
                 return;
             }
@@ -5858,7 +5863,7 @@ impl Schnauz {
         }
 
         match key {
-            "escape" => self.close_palette(cx),
+            "escape" => self.dismiss_search(cx),
             "enter" => { self.remember_file_search(cx); self.activate_selection(cx); },
             "down" => self.move_selection(1, cx),
             "up" => self.move_selection(-1, cx),
@@ -6019,6 +6024,10 @@ impl Schnauz {
     /// any forward history, then appends `dir` as the new tip.
     fn navigate_in(&mut self, pane: usize, dir: PathBuf, cx: &mut Context<Self>) {
         self.pending_click_rename = None;
+        if self.search_in_pane(pane) && self.tab(pane).result_tab {
+            self.open_result_folder(dir, None, cx);
+            return;
+        }
         if self.search_in_pane(pane) { self.close_palette(cx); }
         if dir == self.tab(pane).current_dir {
             self.reload_pane(pane, cx);
@@ -6091,7 +6100,7 @@ impl Schnauz {
 
     /// Open a new tab in `pane`, starting in that pane's current directory.
     fn new_tab_in(&mut self, pane: usize, cx: &mut Context<Self>) {
-        if self.palette_open { self.close_palette(cx); }
+        self.park_search(cx);
         let tab = self.tab(pane);
         let origin = tab.remote.as_ref().and_then(|_| tab.terminal.as_ref())
             .and_then(|s| s.ssh.as_ref()).map(|s| s.origin().to_path_buf());
@@ -6172,7 +6181,7 @@ impl Schnauz {
 
     /// Select a tab in a pane.
     fn select_tab(&mut self, pane: usize, tab: usize, cx: &mut Context<Self>) {
-        if self.palette_open { self.close_palette(cx); }
+        self.park_search(cx);
         self.active_pane = pane;
         let p = self.pane_mut(pane);
         if tab < p.tabs.len() {
@@ -6181,7 +6190,7 @@ impl Schnauz {
         cx.notify();
         self.prewarm_icons(cx);
         // If this tab only got the fast pass, finish loading its metadata.
-        if !self.tab(pane).ssh_progress.as_ref().is_some_and(ssh_connection::Progress::pending) && (self.tab(pane).entries.is_empty() || self.tab(pane).entries.iter().any(|e| !e.loaded)) {
+        if !self.tab(pane).result_tab && !self.tab(pane).ssh_progress.as_ref().is_some_and(ssh_connection::Progress::pending) && (self.tab(pane).entries.is_empty() || self.tab(pane).entries.iter().any(|e| !e.loaded)) {
             self.reload_pane(pane, cx);
         }
     }
@@ -6191,7 +6200,7 @@ impl Schnauz {
         if pane >= self.panes.len() || tab >= self.panes[pane].tabs.len() {
             return;
         }
-        if self.palette_open { self.close_palette(cx); }
+        self.park_search(cx);
         let dir = self.panes[pane].tabs[tab].current_dir.clone();
         let remote = self.panes[pane].tabs[tab].remote.clone();
         let source=&self.panes[pane].tabs[tab];
@@ -6216,7 +6225,7 @@ impl Schnauz {
         if pane >= self.panes.len() || keep >= self.panes[pane].tabs.len() {
             return;
         }
-        if self.palette_open { self.close_palette(cx); }
+        self.park_search(cx);
         let kept = self.panes[pane].tabs.remove(keep);
         let p = self.pane_mut(pane);
         p.tabs.clear();
@@ -6227,14 +6236,17 @@ impl Schnauz {
     }
 
     fn close_tab(&mut self, pane: usize, tab: usize, cx: &mut Context<Self>) {
-        if self.palette_open { self.close_palette(cx); }
+        self.park_search(cx);
         if pane >= self.panes.len() || tab >= self.panes[pane].tabs.len() {
             return;
         }
         if self.panes[pane].tabs.len() > 1 {
             let p = self.pane_mut(pane);
+            let return_id = (p.active == tab).then_some(p.tabs[tab].return_to_search).flatten();
             p.tabs.remove(tab);
-            if p.active >= p.tabs.len() {
+            if let Some(index) = return_id.and_then(|id| p.tabs.iter().position(|t| t.id == id && t.result_tab)) {
+                p.active = index;
+            } else if p.active >= p.tabs.len() {
                 p.active = p.tabs.len() - 1;
             } else if tab < p.active {
                 p.active -= 1;
@@ -6251,7 +6263,7 @@ impl Schnauz {
             self.active_pane = self.panes.len() - 1;
         }
         let shown = pane.min(self.panes.len() - 1);
-        if self.tab(shown).entries.iter().any(|entry| !entry.loaded) {
+        if !self.tab(shown).result_tab && self.tab(shown).entries.iter().any(|entry| !entry.loaded) {
             self.reload_pane(shown, cx);
         } else {
             self.prewarm_icons(cx);
@@ -6268,7 +6280,7 @@ impl Schnauz {
             || self.panes[from.pane].tabs[from.tab].id != from.tab_id {
             return;
         }
-        if self.palette_open { self.close_palette(cx); }
+        self.park_search(cx);
         // Two panes max: a split-zone drop while the canvas is already split
         // moves the tab to the end of the right pane instead of creating an
         // invisible third pane.
@@ -7799,6 +7811,9 @@ impl Schnauz {
                 Some(s) if tab.current_dir == Path::new("/") => s.name.clone(),
                 _ => path_label(&tab.current_dir),
             };
+            let query = tab.parked_search.as_ref().map(|s| &s.query)
+                .or_else(|| (tab.result_tab && self.file_search.owner == tab.id).then_some(&self.query));
+            let label = query.map_or(label, |q| if q.is_empty() { "Search".to_string() } else { q.clone() });
             let drag_label = label.clone();
             let drag = self.tab_folder_drag(pane, i, cx);
             let tab_id = tab.id;
@@ -7832,6 +7847,11 @@ impl Schnauz {
                     .bg(if active { rgb(t.bg) } else { Theme::alpha(inactive_shade, 0x18) })
                     .when(!active, |s| s.hover(|s| s.bg(Theme::alpha(inactive_shade, 0x0c))))
                     .active(|s| s.bg(rgb(t.selected)))
+                    .when(tab.result_tab, |s| s
+                        .bg(Theme::alpha(t.accent, if active { 0x42 } else { 0x20 }))
+                        .border_color(rgb(t.accent))
+                        .hover(|s| s.bg(Theme::alpha(t.accent, 0x36)))
+                        .child(ui_icon(Icon::Search, 13., rgb(t.accent))))
                     // Drag this tab (live floating preview).
                     .on_drag(drag, move |_, _, _, cx| {
                         TAB_DRAG_LIVE.store(true, Ordering::Relaxed);
@@ -7952,7 +7972,7 @@ impl Schnauz {
         let split = self.panes.len() > 1;
         let active = pane == self.active_pane;
         let searching = self.search_in_pane(pane);
-        let body: AnyElement = if searching { self.render_file_results(cx) }
+        let body: AnyElement = if searching || self.tab(pane).parked_search.is_some() { self.render_file_results(pane, cx) }
         else if let Some(error) = &self.tab(pane).listing_error {
             directory_listing::error_panel(error, pane, cx)
         } else if self.tab(pane).listing_dirty || (self.tab(pane).local_loading && self.tab(pane).entries.is_empty()) {
@@ -8070,7 +8090,7 @@ impl Schnauz {
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus);
                     if this.active_pane != pane {
-                        if this.palette_open { this.close_palette(cx); }
+                        this.park_search(cx);
                         this.active_pane = pane;
                         cx.notify();
                     }
@@ -8601,9 +8621,14 @@ impl Schnauz {
 
 impl Render for Schnauz {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_search_tab(cx);
         self.ensure_local_listings(cx);
+        self.finish_result_reveal(cx);
         self.reconcile_quick_find();
-        if self.apply_project_file_filters() && self.palette_open { self.refresh_file_search(cx); }
+        self.apply_project_file_filters();
+        if self.palette_open && self.file_search.filter != self.projects.sidebar().file_filter {
+            self.refresh_file_search(cx);
+        }
         self.sync_version_marks();
         self.publish_project_activity(cx);
         native_file_drag::install(window, cx);
@@ -8653,6 +8678,7 @@ impl Render for Schnauz {
                     }
                 }
                 if let Some(text) = &this.text_view { text.release_focus(); }
+                if let Some(video) = &this.video_preview { video.release_focus(); }
                 this.pending_click_rename = None;
                 this.suppress_entry_click = false;
             }))
@@ -8764,6 +8790,13 @@ impl Render for Schnauz {
                     cx.notify();
                 }
                 this.path_drag(ev.position, cx);
+                if this.file_search.dragging {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.query_pointer(ev.position, true, cx);
+                        return;
+                    }
+                    this.file_search.dragging = false;
+                }
                 if ev.pressed_button == Some(MouseButton::Left) {
                     this.rename_drag(ev.position, cx);
                 } else if let Some(rename) = &mut this.rename {
@@ -8797,6 +8830,7 @@ impl Render for Schnauz {
                 cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
                     for pane in &mut this.panes { for tab in &mut pane.tabs { tab.path_dragging = false; } }
                     if let Some(rename) = &mut this.rename { rename.dragging = false; }
+                    this.file_search.dragging = false;
                     this.finish_favourite_drag(ev.position, cx);
                     this.finish_preview_resize(cx);
                     this.drag_candidate = None;
@@ -9531,21 +9565,19 @@ fn unique_dest(dir: &Path, name: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), Some(e.to_string())),
-        _ => (name.to_string(), None),
-    };
-    let mut n = 2;
-    loop {
-        let candidate = match &ext {
-            Some(e) => format!("{stem} {n}.{e}"),
-            None => format!("{stem} {n}"),
-        };
-        let path = dir.join(candidate);
+    for n in 2.. {
+        let path = dir.join(numbered_copy_name(name, n));
         if !path.exists() {
             return path;
         }
-        n += 1;
+    }
+    unreachable!()
+}
+
+fn numbered_copy_name(name: &str, n: usize) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} {n}.{ext}"),
+        _ => format!("{name} {n}"),
     }
 }
 
@@ -9775,7 +9807,7 @@ struct JobProgress {
     /// Bytes that need copying (0 while sizing, and for pure renames).
     total: AtomicU64,
     done: AtomicU64,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     /// OpenSSH reports real percentages for the current file in a network copy.
     network: Mutex<Option<transfer_status::Meter>>,
 }

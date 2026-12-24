@@ -60,7 +60,7 @@ struct ToolResult: Encodable {
   stack.layoutSubtreeIfNeeded()
   stack.setFrameSize(NSSize(width: 390, height: CGFloat(fields.count * 57)))
   alert.accessoryView = stack
-  NSApp.activate(ignoringOtherApps: true)
+  NSApp.activate()
   guard alert.runModal() == .alertFirstButtonReturn else { return nil }
   return inputs.map(\.stringValue)
 }
@@ -110,7 +110,7 @@ struct ToolResult: Encodable {
     ])
     window = w
     w.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
   }
   func start() throws {
     if request.operation == "local-status" || request.operation == "keep-downloaded" {
@@ -149,7 +149,7 @@ struct ToolResult: Encodable {
         "Your files and the Nextcloud desktop client's connection stay in place. Schnauz will remove and revoke only its own access."
       alert.addButton(withTitle: "Disconnect")
       alert.addButton(withTitle: "Cancel")
-      NSApp.activate(ignoringOtherApps: true)
+      NSApp.activate()
       if alert.runModal() != .alertFirstButtonReturn { cancel() }
       work = Task {
         var revoked = false
@@ -246,7 +246,7 @@ struct ToolResult: Encodable {
       panel.allowsMultipleSelection = false
       panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         "Library/CloudStorage")
-      NSApp.activate(ignoringOtherApps: true)
+      NSApp.activate()
       guard panel.runModal() == .OK, let url = panel.url else {
         cancel()
         return
@@ -424,7 +424,7 @@ final class SharesWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, NST
   func show() {
     window.center()
     window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
     refresh()
   }
   func windowWillClose(_ notification: Notification) {

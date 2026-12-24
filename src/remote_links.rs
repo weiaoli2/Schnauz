@@ -115,12 +115,12 @@ pub(super) fn resolve(
     }
 }
 
-fn packet(output: &mut Vec<u8>, payload: &[u8]) {
+pub(super) fn packet(output: &mut Vec<u8>, payload: &[u8]) {
     output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     output.extend_from_slice(payload);
 }
 
-fn read_packet(reader: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
+pub(super) fn read_packet(reader: &mut impl std::io::Read) -> std::io::Result<Vec<u8>> {
     let mut header = [0; 4];
     reader.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header) as usize;

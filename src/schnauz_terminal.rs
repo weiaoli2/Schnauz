@@ -486,10 +486,12 @@ impl Schnauz {
     fn hover_terminal_focus(&mut self, pane: usize, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.tab(pane).terminal.as_ref() else { return; };
         let focus = session.view.read(cx).focus_handle().clone();
-        // An active terminal owns keyboard input already. Do not re-evaluate
-        // hover eligibility (including other terminals' composition) on movement.
-        if focus.is_focused(window) { return; }
+        // GPUI can still consider the terminal focused while AppKit sends
+        // keystrokes to the native player controls.
+        let video_has_focus = self.video_preview.as_ref().is_some_and(|video| video.focused());
+        if focus.is_focused(window) && !video_has_focus { return; }
         if session.exited() || !self.hover_focus_allowed(event, window, cx) { return; }
+        if let Some(video) = &self.video_preview { video.release_focus(); }
         if let Some(text) = &self.text_view { text.release_focus(); }
         self.active_pane = pane;
         window.focus(&focus);

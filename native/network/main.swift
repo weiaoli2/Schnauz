@@ -11,7 +11,7 @@ import AppKit
     var showForm = request.mode != "reconnect"
     while true {
         if showForm {
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             guard alert.runModal() == .alertFirstButtonReturn else { return NetworkResponse(cancelled: true) }
         }
         do {

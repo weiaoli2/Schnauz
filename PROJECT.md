@@ -1,11 +1,57 @@
 # Schnauz
 
-Last updated: 2026-11-22
+Last updated: 2026-12-24
 
-Current feedback workflow (Oliver, 2026-11-09): collect and fix reported bugs
-together, without automatically building/packaging/staging after every fix.
-Wait for Oliver to request the next combined build/update. Leave the existing
-staged update and all live sessions intact.
+Current feedback workflow (Oliver, 2026-12-24): collect intermediate changes.
+When the next step is Oliver's manual test, automatically build, sign, verify
+and stage a universal update for ./update.sh. Preserve previous candidates
+and live sessions. Oliver quits and installs when ready.
+
+## 1.0.16 — SSH upload conflicts
+
+Pasting local files and dropping them into SSH folders share one upload worker.
+It stages items in a new hidden directory, checks names with SFTP LSTAT and
+uses standard v3 RENAME to avoid replacing a file. Existing names receive the
+same numbering as local copies. Footer errors survive a directory refresh.
+Interrupted transfers can leave numbered items in the displayed staging path.
+Manual QA covers a duplicate file, an already numbered sibling, a dangling
+link, multiple items, cancellation and a folder without write access.
+
+## Local 1.0.15 — search tabs and mouse editing
+
+The first non-empty search opens an accent-coloured tab with a magnifying
+glass. Editing its query updates that search. Start another search from a
+folder tab to keep both. Search tabs live in memory during the session.
+The source folder and its terminal stay in their own tab. Show in Folder
+opens an adjacent tab and selects the hit after the listing loads. Closing
+that folder returns to its search if still present. Opening a file directly
+also keeps the results. Click, Shift-click and drag use measured text positions.
+
+Manual QA covers long queries and Unicode, switching between active scans,
+returning to the same selection and scroll position, and closing search tabs.
+This build includes 1.0.14's microphone usage description. On 1.0.13 macOS
+logged a refused microphone request for Schnauz because that key was absent.
+Confirm the permission dialog when using local Codex voice.
+
+## Local 1.0.12 — terminal input after video playback
+
+Oliver reported that terminal tabs stopped accepting input after playing a
+video in Preview and requested a private test build. AppKit can leave the
+player's inline controls as the window's first responder while GPUI still
+considers a terminal focused. Return native keyboard focus to the GPUI view
+when the pointer enters an eligible terminal, when clicking in GPUI, or before
+hiding or detaching the player. Hover does not pause video or write to the PTY.
+The media fixture checks focus recovery from an embedded control both before
+and during preview removal. The fixture type-checked. Playback and terminal
+input across tabs remain manual QA.
+
+Signed universal 1.0.12 is staged for `./update.sh` after a deliberate quit.
+Both optimized builds, the bundle allowlist, the signing chain and strict
+signatures for both slices of all nine executables passed verification. All
+installed bundle files kept their device, inode and SHA-256 values. The pending
+slot was empty before staging. No app, helper or test ran, and no sessions were
+restarted, commits made or releases published. Verification receipt:
+`.build-cache/1.0.12-video-verification.json`.
 
 ## Local 1.0.11 — Todoist test update
 

@@ -138,7 +138,7 @@ func dav(id: String = "42", extra: String = "", failed: String = "") -> Data {
       )
     }
     let flow = try await NCLogin.begin(server: server, transport: transport)
-    let (_, login, password) = try await flow.wait(transport: transport, pollDelay: 0)
+    let (_, login, password) = try await flow.wait(transport: transport, pollDelay: .zero)
     try expect(
       calls == 3 && login == "oli@example.com" && password == "fixture-password",
       "Pending then approved login")
@@ -155,8 +155,8 @@ func dav(id: String = "42", extra: String = "", failed: String = "") -> Data {
     let switched = mocked { _ in
       (200, json(["server": "http://cloud.example", "loginName": "u", "appPassword": "p"]))
     }
-    try await rejectsAsync { _ = try await flow.wait(transport: switched, pollDelay: 0) }
-    let cancelled = Task { try await flow.wait(transport: transport, pollDelay: 0) }
+    try await rejectsAsync { _ = try await flow.wait(transport: switched, pollDelay: .zero) }
+    let cancelled = Task { try await flow.wait(transport: transport, pollDelay: .zero) }
     cancelled.cancel()
     do {
       _ = try await cancelled.value

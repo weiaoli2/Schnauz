@@ -77,7 +77,7 @@ func normalized(_ link: WebLink) throws -> WebLink {
     alert.addButton(withTitle:"Save");alert.addButton(withTitle:"Cancel")
     alert.accessoryView=form.view
     alert.window.initialFirstResponder=form.name
-    NSApp.activate(ignoringOtherApps:true)
+    NSApp.activate()
     while alert.runModal() == .alertFirstButtonReturn {
         do {return try form.value()} catch WebLinkValidation.invalidName {
             form.error.stringValue="Enter a name (up to 200 characters)."
@@ -142,7 +142,7 @@ enum FolderLabelValidation: Error { case invalidText }
     alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
     alert.accessoryView = form.view
     alert.window.initialFirstResponder = form.alias
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
     while alert.runModal() == .alertFirstButtonReturn {
         do { return try form.value() } catch {
             form.error.stringValue = "Use up to 200 characters per field, without line breaks."

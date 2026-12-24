@@ -106,6 +106,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Programs you run in the Schnauz terminal, such as Codex, can use your microphone for voice input.</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHumanReadableCopyright</key><string>Schnauz © Oliver Weber. Based on Shuffle © Jaime Guzman. MIT license.</string>
 </dict></plist>

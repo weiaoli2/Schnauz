@@ -22,20 +22,21 @@ for dark in [false, true] {
   precondition(form.name.frame.width > 450, "Task title needs readable width")
   precondition(form.date.frame.width >= 150 && form.date.frame.height >= 24, "Date control must not collapse")
   precondition(form.details.frame.width > 400, "Description text must have a usable width")
-  precondition(form.details.insertionPointColor.isEqual(form.ink), "Description caret follows the themed text color")
+  let caretColor: NSColor = dark ? .white : .black
+  precondition(form.details.caret.color.isEqual(caretColor), "Description caret contrasts with its background")
+  precondition(form.details.caret.superview === form.details, "Description caret scrolls with the editor")
   for field in [form.name, form.date, form.labels] {
-    let editor = form.window.fieldEditor(true, for: field) as! NSTextView
+    let editor = form.window.fieldEditor(true, for: field) as! TDCaretTextView
     precondition(editor === form.inputEditor && editor.isFieldEditor, "Editable fields use the owned field editor")
-    precondition(editor.insertionPointColor.isEqual(form.ink), "Field-editor caret contrasts with the themed background")
-    // Simulate AppKit resetting editor attributes between fields; assigning
-    // the field editor again must restore the visible caret.
-    editor.insertionPointColor = .clear
+    precondition(editor.caret.color.isEqual(caretColor), "Field-editor caret contrasts with its background")
+    // The cell can reset the built-in color when reusing the field editor.
+    editor.insertionPointColor = .textColor
     _ = form.windowWillReturnFieldEditor(form.window, to: field)
-    precondition(editor.insertionPointColor.isEqual(form.ink))
+    precondition(editor.insertionPointColor.isEqual(NSColor.clear), "Only the composer's indicator draws the caret")
   }
-  form.details.insertionPointColor = .clear
-  form.textDidBeginEditing(Notification(name: NSText.didBeginEditingNotification, object: form.details))
-  precondition(form.details.insertionPointColor.isEqual(form.ink), "Description focus restores its caret color")
+  form.refreshFocusedCaret()
+  precondition(form.inputEditor.caret.displayMode == .hidden && form.details.caret.displayMode == .hidden,
+    "An inactive window keeps both insertion indicators hidden")
   precondition(form.name.stringValue == draft.content && form.details.string == draft.description,
     "Caret styling preserves the task draft")
   let project = descendants(content).compactMap { $0 as? NSTextField }.first { $0.stringValue == "# Project Alpha" }!

@@ -53,51 +53,106 @@ struct TDDraft {
     due = task.due?.string ?? task.due?.datetime ?? task.due?.date ?? ""
     priority = task.priority ?? 1
     labels = (task.labels ?? []).joined(separator: ", ")
-    let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = Calendar(identifier: .gregorian); formatter.dateFormat = "yyyy-MM-dd"
+    let formatter = Self.deadlineFormatter()
     deadline = task.deadline.flatMap { formatter.date(from: $0.date) }
   }
 
-  var options: TDTaskOptions {
+  private static func deadlineFormatter() -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.calendar = Calendar(identifier: .gregorian)
     formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+  }
+
+  var options: TDTaskOptions {
     return TDTaskOptions(description: description,
-      deadline: deadline.map(formatter.string(from:)), priority: priority,
+      deadline: deadline.map(Self.deadlineFormatter().string(from:)), priority: priority,
       labels: labels.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
   }
 }
 
-// Keep AppKit's editing, selection and blink timing, but make the actual caret
-// stroke independent of attributes it applies to the shared field editor.
-@MainActor final class TDCaretTextView: NSTextView {
-  var caretColor: NSColor = .textColor
+@MainActor final class TDCaretIndicator: NSTextInsertionIndicator {
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
 
-  override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-    var caret = rect
-    caret.size.width = max(2, caret.width)
-    super.drawInsertionPoint(in: caret, color: caretColor, turnedOn: flag)
+@MainActor final class TDCaretTextView: NSTextView {
+  let caret = TDCaretIndicator(frame: .zero)
+
+  func configureCaret(color: NSColor) {
+    caret.color = color
+    caret.displayMode = .hidden
+    caret.automaticModeOptions = []
+    addSubview(caret, positioned: .above, relativeTo: nil)
+    insertionPointColor = .clear
   }
 
-  override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
-    // AppKit's ordinary invalidation may cover only its original one-point
-    // stroke. Include our wider stroke when blinking or moving the caret.
-    super.setNeedsDisplay(rect.insetBy(dx: -2, dy: 0), avoidAdditionalLayout: flag)
+  func refreshCaret() {
+    let selection = selectedRange()
+    guard let window, window.isKeyWindow, window.firstResponder === self,
+          isEditable, selection.location != NSNotFound, selection.length == 0 else {
+      caret.displayMode = .hidden
+      return
+    }
+
+    // AppKit returns the insertion point in screen coordinates. Keep the
+    // indicator in the editor so it scrolls and clips along with the text.
+    let screenRect = firstRect(forCharacterRange: selection, actualRange: nil)
+    var rect = convert(window.convertFromScreen(screenRect), from: nil)
+    guard rect.height > 0 else {
+      caret.displayMode = .hidden
+      return
+    }
+    rect.origin.x -= 2
+    rect.size.width = 4
+    if caret.frame != rect { caret.frame = rect }
+    if caret.displayMode != .automatic { caret.displayMode = .automatic }
+  }
+
+  override func becomeFirstResponder() -> Bool {
+    guard super.becomeFirstResponder() else { return false }
+    insertionPointColor = .clear
+    // The window assigns firstResponder after this method returns.
+    DispatchQueue.main.async { [weak self] in self?.refreshCaret() }
+    return true
+  }
+
+  override func resignFirstResponder() -> Bool {
+    guard super.resignFirstResponder() else { return false }
+    caret.displayMode = .hidden
+    return true
+  }
+
+  override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting flag: Bool) {
+    super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: flag)
+    if flag {
+      caret.displayMode = .hidden
+    } else {
+      refreshCaret()
+    }
+  }
+
+  override func didChangeText() {
+    super.didChangeText()
+    refreshCaret()
   }
 }
 
-@MainActor final class TDComposer: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate {
+@MainActor final class TDComposer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   static func color(_ value: UInt32) -> NSColor {
     NSColor(srgbRed: CGFloat((value >> 16) & 255)/255,
       green: CGFloat((value >> 8) & 255)/255, blue: CGFloat(value & 255)/255, alpha: 1)
+  }
+  static func isDark(_ color: NSColor) -> Bool {
+    color.redComponent * 0.299 + color.greenComponent * 0.587
+      + color.blueComponent * 0.114 < 0.5
   }
   let window: NSWindow
   var draft: TDDraft
   let name = NSTextField()
   let details = TDCaretTextView()
   // NSTextField draws typed text through the window's shared NSTextView.
-  // Keep our own editor so its caret follows this form's actual theme ink.
+  // Keep our own editor so its insertion indicator uses the form's palette.
   let inputEditor = TDCaretTextView()
   let date = NSTextField()
   let labels = NSTextField()
@@ -125,14 +180,13 @@ struct TDDraft {
     window.title = editing ? "Edit task · Schnauz" : "New task · Schnauz"
     window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
     window.backgroundColor = bg; window.isReleasedWhenClosed = false; window.delegate = self
-    let rgb = (palette?["bg"] ?? 0xf8f9fc)
-    let luminance = ((rgb >> 16) & 255)*299 + ((rgb >> 8) & 255)*587 + (rgb & 255)*114
-    window.appearance = NSAppearance(named: luminance < 128000 ? .darkAqua : .aqua)
-    let caret: NSColor = luminance < 128000 ? .white : .black
-    inputEditor.caretColor = caret; details.caretColor = caret
+    let dark = Self.isDark(bg)
+    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    inputEditor.configureCaret(color: dark ? .white : .black)
+    details.configureCaret(color: dark ? .white : .black)
     inputEditor.isFieldEditor = true; inputEditor.isRichText = false
     inputEditor.drawsBackground = false; inputEditor.backgroundColor = bg
-    inputEditor.textColor = ink; inputEditor.insertionPointColor = ink
+    inputEditor.textColor = ink
     inputEditor.isEditable = !saved
     build(project: project, message: message)
   }
@@ -140,34 +194,31 @@ struct TDDraft {
   func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
     guard sender === window, let field = client as? NSTextField,
           [name, date, labels].contains(where: { $0 === field }), field.isEnabled else { return nil }
-    inputEditor.insertionPointColor = ink
+    inputEditor.caret.color = Self.isDark(field === name ? bg : surface) ? .white : .black
+    inputEditor.insertionPointColor = .clear
     return inputEditor
   }
 
   func controlTextDidBeginEditing(_ notification: Notification) {
     guard let field = notification.object as? NSTextField,
-          let editor = field.currentEditor() as? NSTextView else { return }
-    // AppKit configures the shared editor when focus moves between fields.
-    editor.insertionPointColor = ink
-    editor.updateInsertionPointStateAndRestartTimer(true)
-  }
-
-  func textDidBeginEditing(_ notification: Notification) {
-    guard let editor = notification.object as? NSTextView, editor === details else { return }
-    editor.insertionPointColor = ink
-    editor.updateInsertionPointStateAndRestartTimer(true)
+          field.currentEditor() === inputEditor else { return }
+    // The field's cell configures the shared editor for each editing session.
+    inputEditor.insertionPointColor = .clear
+    inputEditor.refreshCaret()
   }
 
   func refreshFocusedCaret() {
-    guard window.isKeyWindow, let editor = window.firstResponder as? NSTextView,
-          editor === inputEditor || editor === details, editor.isEditable else { return }
-    editor.insertionPointColor = (editor as? TDCaretTextView)?.caretColor ?? ink
-    editor.updateInsertionPointStateAndRestartTimer(true)
-    editor.needsDisplay = true
+    inputEditor.refreshCaret()
+    details.refreshCaret()
   }
 
   func windowDidBecomeKey(_ notification: Notification) {
     refreshFocusedCaret()
+  }
+
+  func windowDidResignKey(_ notification: Notification) {
+    inputEditor.caret.displayMode = .hidden
+    details.caret.displayMode = .hidden
   }
 
   func label(_ value: String, size: CGFloat = 12, bold: Bool = false) -> NSTextField {
@@ -215,7 +266,6 @@ struct TDDraft {
     scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
     details.string = draft.description; details.font = .systemFont(ofSize: 12)
     details.textColor = ink; details.backgroundColor = bg; details.isRichText = false
-    details.insertionPointColor = ink; details.delegate = self
     details.isEditable = !saved; details.isSelectable = true
     details.isVerticallyResizable = true; details.isHorizontallyResizable = false
     details.frame = NSRect(x: 0, y: 0, width: 490, height: 174)
@@ -288,6 +338,18 @@ struct TDDraft {
   @objc func chooseReminder() {
     if let value = chooseDate("Remind me at", current: draft.reminder, time: true) { draft.reminder = value; updateOptions() }
   }
+  private func placeAddress(_ item: MKMapItem) -> String? {
+    #if compiler(>=6.2)
+    if #available(macOS 26, *) { return item.address?.fullAddress }
+    #endif
+    return item.placemark.title
+  }
+  private func placeCoordinate(_ item: MKMapItem) -> CLLocationCoordinate2D {
+    #if compiler(>=6.2)
+    if #available(macOS 26, *) { return item.location.coordinate }
+    #endif
+    return item.placemark.coordinate
+  }
   @objc func chooseLocation() {
     let alert = NSAlert(); alert.messageText = "Location reminder"
     alert.informativeText = "Search an address or place using Apple Maps. Location reminders depend on your Todoist plan."
@@ -311,13 +373,18 @@ struct TDDraft {
         let pick = NSAlert(); pick.messageText = "Choose the reminder location"
         pick.addButton(withTitle: "Use location"); pick.addButton(withTitle: "Cancel")
         let list = NSPopUpButton(frame: NSRect(x: 0, y: 34, width: 390, height: 26))
-        list.addItems(withTitles: places.map { "\($0.name ?? query) — \($0.placemark.title ?? "")" })
+        list.addItems(withTitles: places.map { item in
+          let name = item.name ?? query
+          guard let address = placeAddress(item), !address.isEmpty else { return name }
+          return "\(name) — \(address)"
+        })
         let trigger = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 390, height: 26))
         trigger.addItems(withTitles: ["On arrival · 100 m", "On leaving · 100 m"])
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 390, height: 60)); box.addSubview(list); box.addSubview(trigger)
         pick.accessoryView = box
         if pick.runModal() == .alertFirstButtonReturn {
-          let item = places[list.indexOfSelectedItem]; let coordinate = item.placemark.coordinate
+          let item = places[list.indexOfSelectedItem]
+          let coordinate = placeCoordinate(item)
           draft.location = TDLocation(name: item.name ?? query, latitude: String(coordinate.latitude),
             longitude: String(coordinate.longitude), trigger: trigger.indexOfSelectedItem == 0 ? "on_enter" : "on_leave", radius: 100)
         }
@@ -335,8 +402,10 @@ struct TDDraft {
   @objc func cancel() { NSApp.stopModal(withCode: .cancel); window.orderOut(nil) }
   func windowShouldClose(_ sender: NSWindow) -> Bool { cancel(); return false }
   func present() -> TDDraft? {
-    window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-    if !saved { window.makeFirstResponder(name) }
+    if !saved { window.initialFirstResponder = name }
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate()
     // Application activation can complete after first-responder assignment.
     // Refresh once in the modal loop without resetting selection or focus.
     DispatchQueue.main.async { [weak self] in self?.refreshFocusedCaret() }

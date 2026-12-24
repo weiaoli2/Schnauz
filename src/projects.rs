@@ -216,6 +216,16 @@ impl Sidebar {
     pub fn set_path(&mut self, section: Section, path: PathBuf, add: bool) {
         self.set_shortcut(Shortcut::local(path, section), add);
     }
+
+    fn import_legacy_paths(&mut self, paths: Vec<PathBuf>, fallback: Section) {
+        for path in paths {
+            let kind = legacy_kind(&path, fallback);
+            let shortcut = Shortcut::local(path, kind);
+            if !self.contains(&shortcut) {
+                self.set_shortcut(shortcut, true);
+            }
+        }
+    }
 }
 
 fn update_shortcuts(shortcuts: &mut Vec<Shortcut>, mut shortcut: Shortcut, add: bool) {
@@ -358,12 +368,7 @@ impl<'de> Deserialize<'de> for Sidebar {
             (old.server_folders, Section::Folders),
             (old.tagged, Section::Files),
         ] {
-            for path in paths {
-                let kind = legacy_kind(&path, fallback);
-                if !sidebar.contains(&Shortcut::local(path.clone(), kind)) {
-                    sidebar.set_path(kind, path, true);
-                }
-            }
+            sidebar.import_legacy_paths(paths, fallback);
         }
         Ok(sidebar)
     }
@@ -651,12 +656,7 @@ fn merge_old_favorites(
             .unwrap_or_else(|| serde_json::json!({})),
     )
     .map_err(decode)?;
-    for path in paths {
-        let kind = legacy_kind(&path, Section::Folders);
-        if !sidebar.contains(&Shortcut::local(path.clone(), kind)) {
-            sidebar.set_path(kind, path, true);
-        }
-    }
+    sidebar.import_legacy_paths(paths, Section::Folders);
     object.insert(
         target.into(),
         serde_json::to_value(sidebar).map_err(decode)?,
