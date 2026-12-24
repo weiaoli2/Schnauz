@@ -12,6 +12,15 @@
   <p><a href="https://techguyzone.com/apps/">Website</a> · <a href="https://github.com/weiaoli2/Schnauz/releases">Releases</a> · <a href="docs/FEATURES.md">Feature guide</a> · <a href="https://github.com/weiaoli2/Schnauz/issues">Feedback</a></p>
 </div>
 
+## What’s new in [1.0.16](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.16)
+
+**[Download for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.16/Schnauz-1.0.16-macos-universal.dmg)** · Apple Silicon and Intel · macOS 14+ · Apple Development signed, unnotarized prerelease
+
+- **Keep both files over SSH.** If `report.pdf` is already on the server, paste or drag another copy to save it as `report 2.pdf`. The footer shows the new name and keeps upload errors visible after a refresh.
+- **Keep your search results open.** Each search gets a tab. Choose **Show in Folder** to see a match beside its results, then close the folder tab to return to the search.
+- **Use voice input in local Codex sessions.** Schnauz now includes the microphone permission description macOS requires. SSH sessions do not forward microphone audio.
+- **Return to typing after a video.** The terminal regains keyboard focus after you use preview controls. Todoist task forms also have a more visible text cursor in light and dark themes.
+
 ## A better home for every project
 
 Stop rebuilding your workspace every time you change what you are working on.
