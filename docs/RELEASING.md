@@ -1,6 +1,13 @@
 # Building a Schnauz release
 
 Official repository: https://github.com/weiaoli2/Schnauz (public).
+
+## 1.0.19 — Subprojects and shared favourites
+
+Use the universal prerelease workflow with the two compatibility aliases,
+exact MPL sources and checksums. Include the format 2 migration and rollback
+instructions. Preserve the 1.0.16 assets and every earlier release.
+
 ## 1.0.16 — SSH uploads and search tabs
 
 Use the universal prerelease workflow below with the two compatibility

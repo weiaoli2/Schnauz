@@ -13,7 +13,7 @@ pub(crate) fn check(
     let original_open = browser.read(cx).todoist.open;
     let mut library = original_library.clone();
     let layout = browser.read(cx).capture_layout();
-    library.items.push(projects::Project {
+    library.items.push(projects::Project { parent: None, independent_labels: false,
         id: 900001,
         name: "Floating fixture".into(),
         layout,

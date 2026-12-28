@@ -113,7 +113,7 @@ impl Schnauz {
         let common = shortcuts.clone();
         let mut projects = vec![self.current_project_reference_node(shortcuts.clone()), MenuNode::Sep];
         projects.extend(std::iter::once((None, "Personal".to_string()))
-            .chain(self.projects.items.iter().map(|p| (Some(p.id), p.name.clone())))
+            .chain(self.projects.items.iter().map(|p| (Some(p.id), self.projects.label(p))))
             .map(|(project, name)| {
                 let items = shortcuts.clone();
                 mi(name, move |this, _, cx| {
@@ -170,10 +170,12 @@ impl Schnauz {
                 if !hover_target.accepts(source) {
                     return s;
                 }
-                let after = hover_bounds
-                    .borrow()
-                    .get(&hover_id)
-                    .is_some_and(|b| window.mouse_position().y >= b.center().y);
+                let Some(b) = hover_bounds.borrow().get(&hover_id).copied() else { return s; };
+                let y = window.mouse_position().y;
+                if matches!(hover_target, SidebarOrder::Project(_)) && project_middle(b, y) {
+                    return s.rounded_md().border_2().border_color(rgb(theme().accent));
+                }
+                let after = y >= b.center().y;
                 let s = if after {
                     s.border_b_2()
                 } else {
@@ -186,14 +188,23 @@ impl Schnauz {
                 if !target.accepts(source) {
                     return;
                 }
-                let after = bounds
-                    .borrow()
-                    .get(&id)
-                    .is_some_and(|b| window.mouse_position().y >= b.center().y);
+                let Some(b) = bounds.borrow().get(&id).copied() else { return; };
+                let y = window.mouse_position().y;
+                if let (SidebarOrder::Project(from), SidebarOrder::Project(to)) = (source, &target) {
+                    if project_middle(b, y) {
+                        this.move_project(*from, Some(*to), cx);
+                        return;
+                    }
+                }
+                let after = y >= b.center().y;
                 this.reorder_sidebar(source, &target, after, cx);
             }))
             .into_any_element()
     }
+}
+
+fn project_middle(bounds: Bounds<gpui::Pixels>, y: gpui::Pixels) -> bool {
+    y >= bounds.top() + px(5.) && y < bounds.bottom() - px(5.)
 }
 
 pub(super) fn text_width(window: &Window, text: &str, font_size: f32) -> f32 {
@@ -369,6 +380,11 @@ impl Schnauz {
         let mut candidate = self.projects.clone();
         let changed = match (source, target) {
             (SidebarOrder::Project(from), SidebarOrder::Project(to)) => {
+                let parent = |id: u64| candidate.items.iter().find(|p| p.id == id).map(|p| p.parent);
+                if parent(*from) != parent(*to) {
+                    self.set_notice("Reorder projects within the same level. Drop on a parent to move, or choose Move to Top Level.".into(), cx);
+                    return;
+                }
                 candidate.reorder_project(*from, *to, after)
             }
             (SidebarOrder::WebLink { project, common, id: from }, SidebarOrder::WebLink { id: to, .. }) => {
@@ -416,10 +432,12 @@ impl Schnauz {
         add: bool,
         cx: &mut Context<Self>,
     ) {
+        if add {
+            return self.add_favourites(self.projects.active, false, vec![shortcut], cx);
+        }
         let mut candidate = self.projects.clone();
-        candidate.sidebar_mut().set_shortcut(shortcut, add);
+        candidate.sidebar_mut().set_shortcut(shortcut, false);
         match self.persist_library(candidate, cx) {
-            Ok(()) if add => self.expand_favourites(),
             Err(error) => self.set_notice(error, cx),
             _ => {}
         }
@@ -463,7 +481,7 @@ impl Schnauz {
         }
         let destination = if targets.len() > 1 { "all projects".into() }
             else if let Some(Some(id)) = targets.first() {
-                self.projects.items.iter().find(|p|p.id==*id).map(|p|p.name.clone()).unwrap_or_default()
+                self.projects.items.iter().find(|p|p.id==*id).map(|p|self.projects.label(p)).unwrap_or_default()
             } else { "Personal".into() };
         self.set_notice(format!("{} project Favourites · {destination}",if add {"Added to"} else {"Removed from"}),cx);
         cx.notify();
@@ -475,7 +493,7 @@ impl Schnauz {
             self.projects
                 .items
                 .iter()
-                .map(|p| (Some(p.id), p.name.clone())),
+                .map(|p| (Some(p.id), self.projects.label(p))),
         );
         let targets: Vec<_> = projects.iter().map(|(id, _)| *id).collect();
         let all = targets.iter().all(|id| {
@@ -503,7 +521,11 @@ impl Schnauz {
                 .is_some_and(|s| s.contains(&shortcut));
             let shortcut = shortcut.clone();
             items.push(mi_check(name, checked, move |this, _, cx| {
-                this.share_project_shortcut(shortcut.clone(), &[id], !checked, cx)
+                if checked {
+                    this.share_project_shortcut(shortcut.clone(), &[id], false, cx)
+                } else {
+                    this.add_favourites(id, false, vec![shortcut.clone()], cx)
+                }
             }));
         }
         MenuNode::Sub {
@@ -560,20 +582,21 @@ impl Schnauz {
         let add = !shortcuts
             .iter()
             .all(|s| self.projects.sidebar().contains(s));
+        if add {
+            return self.add_favourites(self.projects.active, false, shortcuts, cx);
+        }
         let count = shortcuts.len();
         let mut candidate = self.projects.clone();
         for shortcut in shortcuts {
-            candidate.sidebar_mut().set_shortcut(shortcut, add);
+            candidate.sidebar_mut().set_shortcut(shortcut, false);
         }
         match self.persist_library(candidate, cx) {
             Ok(()) => {
                 self.expand_favourites();
                 self.set_notice(
                     format!(
-                        "{} {count} item{} {} Favourites",
-                        if add { "Added" } else { "Removed" },
-                        if count == 1 { "" } else { "s" },
-                        if add { "to" } else { "from" }
+                        "Removed {count} item{} from Favourites",
+                        if count == 1 { "" } else { "s" }
                     ),
                     cx,
                 );
@@ -621,6 +644,74 @@ impl Schnauz {
         .detach();
     }
 
+    /// One decision per batch, bound to the project selected when adding.
+    /// No GPUI borrow is held while AppKit processes the modal session.
+    pub(super) fn choose_favourite_scope(
+        &mut self,
+        project: Option<u64>,
+        description: String,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, &[u64], &mut Context<Self>) + 'static,
+    ) {
+        use objc2_app_kit::{NSAlert, NSApplication, NSAppearanceCustomization};
+        self.observe_project_library(cx);
+        let children = self.projects.children_of(project);
+        if children.is_empty() {
+            apply(self, &[], cx);
+            return;
+        }
+        if self.favourite_prompt_open {
+            self.set_notice("Finish the open favourites dialog and try again.".into(), cx);
+            return;
+        }
+        let name = project.and_then(|id| self.projects.items.iter().find(|p| p.id == id))
+            .map_or_else(|| "Personal".to_owned(), |p| p.name.clone());
+        let count = children.len();
+        let detail = format!("Add {description} to “{name}” only, or also to its {count} current subproject{}?",
+            if count == 1 { "" } else { "s" });
+        self.favourite_prompt_open = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mtm = objc2::MainThreadMarker::new().unwrap();
+            let app = NSApplication::sharedApplication(mtm);
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str("Add to Favourites"));
+            alert.setInformativeText(&NSString::from_str(&detail));
+            alert.addButtonWithTitle(&NSString::from_str("This Project Only"));
+            alert.addButtonWithTitle(&NSString::from_str("Include All Subprojects"));
+            let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            let appearance = objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
+                if theme().is_light() { objc2_app_kit::NSAppearanceNameAqua }
+                else { objc2_app_kit::NSAppearanceNameDarkAqua }
+            });
+            alert.window().setAppearance(appearance.as_deref());
+            alert.layout();
+            alert.window().center();
+            let session = app.beginModalSessionForWindow(&alert.window());
+            let response = loop {
+                let response = unsafe { app.runModalSession(session) };
+                if response != objc2_app_kit::NSModalResponseContinue { break response; }
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+            };
+            unsafe { app.endModalSession(session); }
+            alert.window().orderOut(None);
+            let _ = this.update(cx, |this, cx| {
+                this.favourite_prompt_open = false;
+                cx.notify();
+                let include = response == objc2_app_kit::NSAlertSecondButtonReturn;
+                if !include && response != objc2_app_kit::NSAlertFirstButtonReturn { return; }
+                this.observe_project_library(cx);
+                if this.projects.children_of(project) != children ||
+                    project.is_some_and(|id| !this.projects.items.iter().any(|p| p.id == id && p.name == name)) {
+                    this.set_notice("The projects changed. Please add the favourites again.".into(), cx);
+                    return;
+                }
+                apply(this, if include { &children } else { &[] }, cx);
+            });
+        }).detach();
+    }
+
     fn add_favourites(
         &mut self,
         project: Option<u64>,
@@ -628,29 +719,46 @@ impl Schnauz {
         shortcuts: Vec<Shortcut>,
         cx: &mut Context<Self>,
     ) {
+        if common || !shortcuts.iter().any(|s| !s.is_home()) {
+            self.save_favourites(project, common, shortcuts, &[], cx);
+            return;
+        }
+        let description = match shortcuts.as_slice() {
+            [one] => format!("“{}”", one.display_name()),
+            many => format!("{} items", many.len()),
+        };
+        self.choose_favourite_scope(project, description, cx, move |this, children, cx| {
+            this.save_favourites(project, false, shortcuts, children, cx);
+        });
+    }
+
+    fn save_favourites(
+        &mut self,
+        project: Option<u64>,
+        common: bool,
+        shortcuts: Vec<Shortcut>,
+        children: &[u64],
+        cx: &mut Context<Self>,
+    ) {
         if common && self.collapsed_sections.contains("COMMON") {
             self.toggle_section("COMMON".into(), cx);
         }
         let mut candidate = self.projects.clone();
-        let before;
-        let after;
-        if common {
-            before = candidate.common_shortcuts.len();
+        let added = if common {
+            let before = candidate.common_shortcuts.len();
             for shortcut in shortcuts {
                 candidate.set_common_shortcut(shortcut, true);
             }
-            after = candidate.common_shortcuts.len();
+            candidate.common_shortcuts.len() - before
         } else {
-            let Some(sidebar) = candidate.sidebar_for_mut(project) else {
-                return;
-            };
-            before = sidebar.shortcuts.len();
-            for shortcut in shortcuts {
-                sidebar.set_shortcut(shortcut, true);
+            match candidate.add_project_favourites(project, children, shortcuts) {
+                Ok(added) => added,
+                Err(error) => {
+                    self.set_notice(error, cx);
+                    return;
+                }
             }
-            after = sidebar.shortcuts.len();
-        }
-        let added = after - before;
+        };
         if candidate == self.projects {
             self.set_notice("No new favourites to add.".into(), cx);
         } else if let Err(error) = self.persist_library(candidate, cx) {
@@ -663,7 +771,9 @@ impl Schnauz {
                 self.expand_favourites();
             }
             self.set_notice(
-                if added == 0 {
+                if !children.is_empty() {
+                    format!("Favourites saved in {} projects", children.len() + 1)
+                } else if added == 0 {
                     if common {
                         "Common updated"
                     } else {
@@ -1080,7 +1190,8 @@ impl Schnauz {
         let mut width = self.volume_sidebar_width(window).max(170.);
         if !self.collapsed_sections.contains("PROJECTS") {
             for project in &self.projects.items {
-                width = width.max(text_width(window, &project.name, UI_FONT_SIZE) + 67.);
+                let extra = if project.parent.is_some() { 18. } else if self.projects.has_children(project.id) { 24. } else { 0. };
+                width = width.max(text_width(window, &project.name, UI_FONT_SIZE) + 67. + extra);
             }
         }
         width = width.max(

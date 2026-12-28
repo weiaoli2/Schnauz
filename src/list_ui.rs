@@ -128,7 +128,7 @@ impl Schnauz {
     }
     pub(super) fn view_rule_nodes(&self, pane: usize, root: PathBuf) -> Vec<MenuNode> {
         let project = self.projects.active;
-        let name = project.and_then(|id| self.projects.items.iter().find(|p| p.id == id).map(|p| p.name.as_str())).unwrap_or("Personal");
+        let name = project.and_then(|id| self.projects.items.iter().find(|p| p.id == id).map(|p| self.projects.label(p))).unwrap_or_else(|| "Personal".into());
         let style = style_of(self.tab(pane));
         [
             ("Save Current View & Sorting for This Folder", false, false),

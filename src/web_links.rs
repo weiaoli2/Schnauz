@@ -131,6 +131,28 @@ impl Schnauz {
         })
         .detach();
     }
+    fn save_weblink(&mut self, saved: Draft, children: &[u64], cx: &mut Context<Self>) {
+        let mut candidate = self.projects.clone();
+        let result = apply(&mut candidate, &saved).and_then(|_| {
+            for &id in children {
+                let links = candidate.web_links_mut(Some(id), false).ok_or("Subproject no longer exists.")?;
+                if !links.iter().any(|l| l.url == saved.link.url && l.browser == saved.link.browser) {
+                    let mut link = saved.link.clone();
+                    link.id = todoist::request_id();
+                    links.push(link);
+                }
+            }
+            self.persist_library(candidate, cx)
+        });
+        match result {
+            Ok(()) => {
+                self.weblink_draft = None;
+                self.set_notice("Weblink saved".into(), cx);
+            }
+            Err(error) => self.set_notice(format!("{error} Your form is kept for retry."), cx),
+        }
+    }
+
     fn edit_weblink(&mut self, scope: Scope, original: Option<WebLink>, cx: &mut Context<Self>) {
         if self.weblink_editor_open {
             return;
@@ -202,20 +224,13 @@ impl Schnauz {
                         let mut saved = draft;
                         saved.link = link;
                         this.weblink_draft = Some(saved.clone());
-                        let mut candidate = this.projects.clone();
-                        match apply(&mut candidate, &saved)
-                            .and_then(|_| this.persist_library(candidate, cx))
-                        {
-                            Ok(()) => {
-                                this.weblink_draft = None;
-                                this.set_notice("Weblink saved".into(), cx);
-                            }
-                            Err(error) => this.set_notice(
-                                format!(
-                                    "{error} Your form is kept; use Add/Edit weblink to retry."
-                                ),
-                                cx,
-                            ),
+                        if saved.original.is_none() && !saved.scope.common {
+                            let description = format!("“{}”", saved.link.name);
+                            this.choose_favourite_scope(saved.scope.project, description, cx, move |this, children, cx| {
+                                this.save_weblink(saved, children, cx);
+                            });
+                        } else {
+                            this.save_weblink(saved, &[], cx);
                         }
                     }
                     _ => this.set_notice(

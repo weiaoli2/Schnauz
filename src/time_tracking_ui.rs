@@ -47,7 +47,7 @@ impl Tracker {
                     .projects
                     .get_mut(&time_tracking::key(Some(project.id)))
                 {
-                    saved.name = project.name.clone();
+                    saved.name = library.label(project);
                 }
             }
             if active != this.active_project {
@@ -264,7 +264,7 @@ impl Tracker {
                     .items
                     .iter()
                     .find(|p| p.id.to_string() == project)
-                    .map(|p| p.name.clone())
+                    .map(|p| cx.global::<ProjectLibraryGlobal>().0.label(p))
                     .unwrap_or_default()
             };
         }
@@ -370,7 +370,7 @@ fn project_name(project: Option<u64>, cx: &App) -> String {
                 .items
                 .iter()
                 .find(|p| p.id == id)
-                .map(|p| p.name.clone())
+                .map(|p| cx.global::<ProjectLibraryGlobal>().0.label(p))
         })
         .unwrap_or_else(|| {
             if project.is_none() {

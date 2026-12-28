@@ -2,6 +2,22 @@
 use super::*;
 use crate::projects::{Layout, Library, SavedPane, SavedTab};
 
+#[derive(Clone, Copy)]
+pub(super) enum ProjectSeed {
+    Copy(Option<u64>),
+    Child(u64),
+}
+
+fn home_layout() -> Layout {
+    Layout {
+        panes: vec![SavedPane { tabs: vec![SavedTab {
+            path: home_dir(), view: "list".into(), sort: "none".into(),
+            ascending: true, filter: Default::default(), show_hidden: false, network: None,
+        }], active: 0 }],
+        active_pane: 0, split_ratio: 0.5,
+    }
+}
+
 pub(super) struct ProjectSession {
     pub panes: Vec<Pane>,
     pub active_pane: usize,
@@ -412,12 +428,37 @@ impl Schnauz {
         window.focus(&self.focus);
         self.new_text_file = None;
         self.project_rename = None;
+        self.project_seed = None;
         self.project_name_editor.reset("", false);
         self.project_dialog = Some(String::new());
         self.project_dialog_error = self.project_load_error.clone();
         self.context_menu = None;
         self.sidebar_menu = None;
         cx.notify();
+    }
+
+    pub(super) fn open_seeded_project(&mut self, seed: ProjectSeed, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_dialog(window, cx);
+        self.project_seed = Some(seed);
+    }
+
+    pub(super) fn move_project(&mut self, id: u64, parent: Option<u64>, cx: &mut Context<Self>) {
+        self.observe_project_library(cx);
+        let mut library = self.projects.clone();
+        let result = library.move_project(id, parent).and_then(|changed| {
+            if changed { self.persist_library(library, cx)?; }
+            Ok(())
+        });
+        if let Err(error) = result { self.set_notice(error, cx); }
+        else { self.expand_parent(id, cx); }
+        cx.notify();
+    }
+
+    fn expand_parent(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(parent) = self.projects.items.iter().find(|p| p.id == id).and_then(|p| p.parent) {
+            let key = format!("PROJECT-{parent}");
+            if self.collapsed_sections.contains(&key) { self.toggle_section(key, cx); }
+        }
     }
 
     pub(super) fn open_project_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -445,6 +486,7 @@ impl Schnauz {
         let Some(name) = self.project_dialog.clone() else {
             return;
         };
+        self.observe_project_library(cx);
         if let Some((id, original)) = self.project_rename.clone() {
             let mut library = self.projects.clone();
             let result = if library.items.iter().any(|p| p.id == id && p.name == original) {
@@ -466,20 +508,31 @@ impl Schnauz {
         let layout = self.capture_layout();
         let mut library = self.projects.clone();
         library.remember_layout(layout.clone());
-        let result = library
-            .create(&name, layout)
-            .and_then(|id| {
+        let result = match self.project_seed {
+            Some(ProjectSeed::Copy(source)) => library.generate(source, &name, home_layout()),
+            Some(ProjectSeed::Child(parent)) => library.create_at(&name, home_layout(), Some(parent)),
+            None => library.create(&name, layout),
+        }.and_then(|id| {
+            if self.project_seed.is_none() {
                 library.sidebar_for_mut(Some(id)).unwrap().todoist_create_request = Some(todoist::request_id());
-                self.persist_library(library, cx).map(|_| id)
-            })
-            .and_then(|id| self.switch_project(Some(id), cx));
+            }
+            let available = library.items.iter().find(|p| p.id == id)
+                .and_then(|p| p.layout.available())
+                .ok_or("This project's folders are unavailable.")?;
+            let old = library.active;
+            library.active = Some(id);
+            self.persist_library(library, cx)?;
+            self.apply_project_switch(old, &available, cx);
+            time_tracking_ui::activity(Some(id), cx);
+            Ok(())
+        });
         match result {
             Ok(()) => {
                 self.project_dialog = None;
                 self.project_dialog_error = None;
                 self.collapsed_sections.remove("PROJECTS");
                 for title in ["FOLDERS", "FILES"] { self.collapsed_sections.remove(title); }
-                self.open_todoist(cx);
+                if self.project_seed.take().is_none() { self.open_todoist(cx); }
                 cx.notify();
             }
             Err(error) => {
@@ -492,6 +545,7 @@ impl Schnauz {
     pub(super) fn switch_project(&mut self, id: Option<u64>, cx: &mut Context<Self>) -> Result<(), String> {
         self.sidebar_menu = None;
         if self.projects.active == id {
+            if let Some(id) = id { self.expand_parent(id, cx); }
             cx.notify();
             return Ok(());
         }
@@ -526,6 +580,7 @@ impl Schnauz {
         self.permanent_delete = None;
         self.delete_generation = self.delete_generation.wrapping_add(1);
         let id = self.projects.active;
+        if let Some(id) = id { self.expand_parent(id, cx); }
         self.clear_file_drag(cx);
         self.park_search(cx);
         self.activate_project_sidebar(cx);
@@ -559,13 +614,7 @@ impl Schnauz {
         self.sidebar_menu = None;
         let old = self.projects.active;
         let mut library = self.projects.clone();
-        let home = Layout {
-            panes: vec![SavedPane { tabs: vec![SavedTab {
-                path: home_dir(), view: "list".into(), sort: "none".into(),
-                ascending: true, filter: Default::default(), show_hidden: false, network: None,
-            }], active: 0 }],
-            active_pane: 0, split_ratio: 0.5,
-        };
+        let home = home_layout();
         if old == id {
             library.remember_layout(self.capture_layout());
             let open = self.active_project_chips(cx);
@@ -628,6 +677,11 @@ impl Schnauz {
 
     pub(super) fn remove_project(&mut self, id: u64, cx: &mut Context<Self>) {
         self.sidebar_menu = None;
+        self.observe_project_library(cx);
+        if self.projects.has_children(id) {
+            self.set_notice("Move the subprojects before removing this project.".into(), cx);
+            return;
+        }
         if self.projects.active == Some(id) {
             if let Err(error) = self.switch_project(None, cx) {
                 self.set_notice(error, cx);
@@ -638,6 +692,8 @@ impl Schnauz {
         library.items.retain(|project| project.id != id);
         match self.persist_library(library, cx) {
             Ok(()) => {
+                let key = format!("PROJECT-{id}");
+                if self.collapsed_sections.contains(&key) { self.toggle_section(key, cx); }
                 self.project_sessions.remove(&Some(id));
                 self.folder_views.borrow_mut().remove_project(id);
                 self.schedule_view_save(cx);
@@ -872,7 +928,7 @@ impl Schnauz {
                 self.projects
                     .items
                     .iter()
-                    .map(|p| (Some(p.id), p.name.clone())),
+                    .map(|p| (Some(p.id), self.projects.label(p))),
             )
             .filter(|(id, _)| self.project_is_open(*id, cx))
             .collect()
@@ -1005,6 +1061,21 @@ impl Schnauz {
             }))
     }
 
+    fn project_fold(&self, id: u64, cx: &Context<Self>) -> AnyElement {
+        let key = format!("PROJECT-{id}");
+        let folded = self.collapsed_sections.contains(&key);
+        let t = theme();
+        div().id(("project-fold", id)).flex_none().w(px(16.)).h(px(20.))
+            .flex().items_center().justify_center().rounded_sm().hover(|s| s.bg(rgb(t.selected)))
+            .child(if folded { "▸" } else { "▾" })
+            .tooltip(tip(if folded { "Show subprojects" } else { "Hide subprojects" }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_section(key.clone(), cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn push_project_sidebar(
         &self,
         items: &mut Vec<AnyElement>,
@@ -1048,8 +1119,22 @@ impl Schnauz {
                 .hover(|s| s.bg(rgb(t.hover)))
                 .child(project_activity_dot(self.project_is_open(None, cx)))
                 .child(ui_icon(Icon::Home, 15., rgb(t.text)))
-                .child("Personal")
-                .tooltip(tip("Your general browsing tabs and favourites"))
+                .child(div().flex_1().child("Personal"))
+                .when(self.projects.has_children(projects::PERSONAL_PARENT), |row| {
+                    row.child(self.project_fold(projects::PERSONAL_PARENT, cx))
+                })
+                .drag_over::<project_sidebar::SidebarOrder>(move |style, source, _, _| {
+                    if matches!(source, project_sidebar::SidebarOrder::Project(_)) {
+                        style.border_2().border_color(rgb(t.accent))
+                    } else { style }
+                })
+                .on_drop(cx.listener(|this, source: &project_sidebar::SidebarOrder, _, cx| {
+                    if let project_sidebar::SidebarOrder::Project(id) = source {
+                        cx.stop_propagation();
+                        this.move_project(*id, Some(projects::PERSONAL_PARENT), cx);
+                    }
+                }))
+                .tooltip(tip("Your general browsing tabs and favourites. Drop a project here to nest it."))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.open_sidebar_menu(f32::from(event.position.x), f32::from(event.position.y),
                             SidebarTarget::Project(None), event.modifiers.platform, cx);
@@ -1062,6 +1147,9 @@ impl Schnauz {
                 .into_any_element(),
         );
         for project in &self.projects.items {
+            if project.parent.is_some_and(|id| self.collapsed_sections.contains(&format!("PROJECT-{id}"))) {
+                continue;
+            }
             let id = project.id;
             let active = self.projects.active == Some(id);
             let row = div()
@@ -1077,6 +1165,7 @@ impl Schnauz {
                     .when(active, |s| s.bg(rgb(t.selected)))
                     .hover(|s| s.bg(rgb(t.hover)))
                     .text_color(rgb(if active { t.accent } else { t.text_muted }))
+                    .when(project.parent.is_some(), |row| row.ml(px(26.)))
                     .child(project_activity_dot(self.project_is_open(Some(id), cx)))
                     .child(ui_icon(Icon::Project, 15., rgb(t.text)))
                     .child(
@@ -1086,7 +1175,8 @@ impl Schnauz {
                             .truncate()
                             .child(project.name.clone()),
                     )
-                    .tooltip(tip(format!("{}\nSaved tabs, layout and favourites", project.name)))
+                    .when(self.projects.has_children(id), |row| row.child(self.project_fold(id, cx)))
+                    .tooltip(tip(format!("{}\nDrop in the middle to nest, at the edges to reorder.", self.projects.label(project))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         window.focus(&this.focus);
                         this.restore_project(id, cx)
@@ -1111,6 +1201,12 @@ impl Schnauz {
     pub(super) fn render_project_dialog(&self, cx: &Context<Self>) -> AnyElement {
         let t = theme();
         let renaming = self.project_rename.is_some();
+        let source = match self.project_seed {
+            Some(ProjectSeed::Child(projects::PERSONAL_PARENT)) => "Personal".into(),
+            Some(ProjectSeed::Child(id)) | Some(ProjectSeed::Copy(Some(id))) =>
+                self.projects.items.iter().find(|p| p.id == id).map(|p| self.projects.label(p)).unwrap_or_default(),
+            _ => "Personal".into(),
+        };
         div()
             .absolute()
             .top_0()
@@ -1148,11 +1244,20 @@ impl Schnauz {
                         div()
                             .text_size(px(19.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if renaming { "Rename project" } else { "Create a project" }),
+                            .child(match self.project_seed {
+                                Some(ProjectSeed::Copy(_)) => "Generate New",
+                                Some(ProjectSeed::Child(_)) => "New subproject",
+                                None if renaming => "Rename project",
+                                None => "Create a project",
+                            }),
                     )
                     .child(div().text_size(px(UI_FONT_SIZE)).text_color(rgb(t.text_muted)).child(
-                        if renaming { "Choose a new name. Your favourites, tabs and linked tasks stay with this project." }
-                        else { "Your own favourites, tabs and split panes. Changes are remembered automatically." },
+                        match self.project_seed {
+                            Some(ProjectSeed::Copy(_)) => format!("Copy folder bookmarks from {source} into an independent project at the same level. Files, tabs and tasks stay with the original."),
+                            Some(ProjectSeed::Child(_)) => format!("Create a project under {source} with its own favourites and tabs."),
+                            None if renaming => "Choose a new name. Your favourites, tabs and linked tasks stay with this project.".to_string(),
+                            None => "Your own favourites, tabs and split panes. Changes are remembered automatically.".to_string(),
+                        },
                     ))
                     .child(self.render_project_name_editor(cx))
                     .children(self.project_dialog_error.as_ref().map(|error| {

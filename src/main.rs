@@ -1372,6 +1372,7 @@ struct Schnauz {
     common_bounds: Rc<RefCell<Option<Bounds<gpui::Pixels>>>>,
     common_drop_hover: bool,
     weblink_editor_open: bool,
+    favourite_prompt_open: bool,
     network_connecting: bool,
     network_status: Option<String>,
     weblink_draft: Option<web_links::Draft>,
@@ -1435,6 +1436,7 @@ struct Schnauz {
     project_strip_state: RefCell<Option<(Option<u64>, Vec<Option<u64>>)>>,
     project_dialog: Option<String>,
     project_dialog_error: Option<String>,
+    project_seed: Option<schnauz::ProjectSeed>,
     project_rename: Option<(u64, String)>,
     project_name_editor: project_name_editor::Editor,
     new_text_file: Option<new_text_file::Form>,
@@ -1681,6 +1683,7 @@ impl Schnauz {
             common_bounds: Rc::new(RefCell::new(None)),
             common_drop_hover: false,
             weblink_editor_open: false,
+            favourite_prompt_open: false,
             network_connecting:false,network_status:None,
             weblink_draft: None,
             sidebar_order_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -1702,7 +1705,7 @@ impl Schnauz {
             upload_error: None,
             cloud_busy: HashSet::new(),
             cloud_rename_check: false,
-            notice: None,
+            notice: project_load_error.clone(),
             notice_gen: 0,
             quick_find: None,
             cloud_sync_gen: 0,
@@ -1716,7 +1719,7 @@ impl Schnauz {
             projects, project_load_error, project_sessions: HashMap::new(),
             project_strip_scroll: ScrollHandle::new(),
             project_strip_state: RefCell::new(None),
-            project_dialog: None, project_dialog_error: None, project_rename: None, project_name_editor: Default::default(), new_text_file: None, project_filter_editor: false,
+            project_dialog: None, project_dialog_error: None, project_rename: None, project_seed: None, project_name_editor: Default::default(), new_text_file: None, project_filter_editor: false,
             info_panel: None,
             batch_rename: None,
         }
@@ -5291,10 +5294,25 @@ impl Schnauz {
                 if self.project_is_open(id, cx) {
                     items.push(mi("Close", move |this, _, cx| this.close_open_project(id, true, cx)));
                 }
+                items.push(mi("Generate New…", move |this, window, cx| {
+                    this.open_seeded_project(schnauz::ProjectSeed::Copy(id), window, cx);
+                }));
+                if id.is_none() || self.projects.items.iter().any(|p| Some(p.id) == id && p.parent.is_none()) {
+                    let parent = id.unwrap_or(projects::PERSONAL_PARENT);
+                    items.push(mi("New Subproject…", move |this, window, cx| {
+                        this.open_seeded_project(schnauz::ProjectSeed::Child(parent), window, cx);
+                    }));
+                } else if let Some(id) = id {
+                    items.push(mi("Move to Top Level", move |this, _, cx| this.move_project(id, None, cx)));
+                }
                 if let Some(id) = id {
                     items.push(mi("Rename…", move |this, window, cx| this.open_project_rename(id, window, cx)));
                     items.push(MenuNode::Sep);
-                    items.push(mi("Remove project", move |this, _, cx| this.remove_project(id, cx)));
+                    if self.projects.has_children(id) {
+                        items.push(MenuNode::Disabled("Move subprojects before removing".into()));
+                    } else {
+                        items.push(mi("Remove project", move |this, _, cx| this.remove_project(id, cx)));
+                    }
                 }
             }
             SidebarTarget::Empty => {

@@ -12,14 +12,16 @@
   <p><a href="https://techguyzone.com/apps/">Website</a> · <a href="https://github.com/weiaoli2/Schnauz/releases">Releases</a> · <a href="docs/FEATURES.md">Feature guide</a> · <a href="https://github.com/weiaoli2/Schnauz/issues">Feedback</a></p>
 </div>
 
-## What’s new in [1.0.16](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.16)
+## What’s new in [1.0.19](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.19)
 
-**[Download for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.16/Schnauz-1.0.16-macos-universal.dmg)** · Apple Silicon and Intel · macOS 14+ · Apple Development signed, unnotarized prerelease
+**[Download for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.19/Schnauz-1.0.19-macos-universal.dmg)** · Apple Silicon and Intel · macOS 14+ · Apple Development signed, unnotarized prerelease
 
-- **Keep both files over SSH.** If `report.pdf` is already on the server, paste or drag another copy to save it as `report 2.pdf`. The footer shows the new name and keeps upload errors visible after a refresh.
-- **Keep your search results open.** Each search gets a tab. Choose **Show in Folder** to see a match beside its results, then close the folder tab to return to the search.
-- **Use voice input in local Codex sessions.** Schnauz now includes the microphone permission description macOS requires. SSH sessions do not forward microphone audio.
-- **Return to typing after a video.** The terminal regains keyboard focus after you use preview controls. Todoist task forms also have a more visible text cursor in light and dark themes.
+- **Organize projects one level deep.** Right-click a project, including Personal, and choose **New Subproject…**. Each client can have its own “Website” project. Click the arrow to fold the group.
+- **Move projects by dragging.** Drop on the middle of a parent row to nest a project. Drop at a row’s edge to reorder siblings. Choose **Move to Top Level** to bring a child back out.
+- **Reuse folder bookmarks.** Right-click a project and choose **Generate New…** to create a project at the same level with an independent copy of its folder bookmarks. The new project starts at Home. Files, terminal sessions and Todoist links stay with the original.
+- **Choose where to add favourites.** When a project has children, choose **This Project Only** or **Include All Subprojects**. The second option adds the selection to the parent and all its current children. This also works for new web links.
+
+**Upgrading?** Schnauz backs up your project file before converting it to format 2. Older builds need the pre-upgrade backup. [Read the upgrade and rollback instructions](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.19).
 
 ## A better home for every project
 
@@ -57,16 +59,16 @@ Folder preferences live in central settings, rather than scattering configuratio
 files through your projects. Todoist and Nextcloud are optional; their credentials
 stay in macOS Keychain.
 
-## Download for Mac — 1.0.16
+## Download for Mac — 1.0.19
 
 **macOS 14 Sonoma or later.** One universal app runs natively on Apple Silicon
 (M1 and newer) and Intel:
 
-**[Download Schnauz for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.16/Schnauz-1.0.16-macos-universal.dmg)**
+**[Download Schnauz for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.19/Schnauz-1.0.19-macos-universal.dmg)**
 
 For an update, finish any terminal/SSH work and **quit Schnauz before replacing it**.
 Open the disk image and drag **Schnauz.app** to **Applications**. Checksums and
-release notes accompany the [release](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.16).
+release notes accompany the [release](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.19).
 Explore the app on [TechGuyZone](https://techguyzone.com/apps/).
 
 This is an **early preview**, signed with an Apple Development certificate and

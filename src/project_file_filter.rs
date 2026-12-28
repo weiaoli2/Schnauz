@@ -304,7 +304,7 @@ impl Schnauz {
                     .items
                     .iter()
                     .find(|p| p.id == id)
-                    .map(|p| p.name.clone())
+                    .map(|p| self.projects.label(p))
             })
             .unwrap_or_else(|| "Personal".into());
         self.project_filter_editor = true;

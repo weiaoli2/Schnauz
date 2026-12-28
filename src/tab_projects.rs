@@ -25,7 +25,7 @@ pub(super) fn check_moves(b: &mut Schnauz, window: &mut Window, cx: &mut Context
     let selected = b.tab(0).selection.clone();
     let mut library = b.projects.clone();
     let project = library.items.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-    library.items.push(projects::Project {
+    library.items.push(projects::Project { parent: None, independent_labels: false,
         id: project,
         name: "Tab Move Fixture".into(),
         layout: source.clone(),
@@ -261,7 +261,7 @@ impl Schnauz {
             self.projects
                 .items
                 .iter()
-                .map(|p| (Some(p.id), p.name.clone())),
+                .map(|p| (Some(p.id), self.projects.label(p))),
         );
         targets.retain(|(id, _)| *id != self.projects.active);
         targets

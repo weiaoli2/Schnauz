@@ -150,7 +150,7 @@ fn snapshots(cx: &App) -> Vec<Terminal> {
                     .items
                     .iter()
                     .find(|p| p.id == id)
-                    .map(|p| p.name.clone())
+                    .map(|p| b.projects.label(p))
             })
             .unwrap_or_else(|| {
                 if id.is_none() {

@@ -1,11 +1,63 @@
 # Schnauz
 
-Last updated: 2026-12-24
+Last updated: 2026-12-28
 
 Current feedback workflow (Oliver, 2026-12-24): collect intermediate changes.
 When the next step is Oliver's manual test, automatically build, sign, verify
 and stage a universal update for ./update.sh. Preserve previous candidates
 and live sessions. Oliver quits and installs when ready.
+
+## 1.0.19 — automatic project file upgrade
+
+On startup, a valid version 1 projects.json is upgraded once to format 2,
+including flat projects and both previous subproject builds. Schnauz checks
+the converted data, saves the original bytes beside the file as
+projects.v1.backup.json (timestamped if a different backup exists), verifies
+the copy and uses the ordered atomic writer. Unreadable, damaged and unknown
+formats block project writes. A failed backup or conversion also blocks writes.
+Clean installations create format 2 directly. Legacy workspaces.json remains
+unchanged when imported. Reinstalling with retained settings follows the same
+startup path as updating.
+
+Do not open format 2 with older Schnauz builds. For rollback, quit first,
+preserve the current file separately and restore the matching pre-upgrade
+backup with a build that supports its contents. Later changes are absent from
+that backup. Oliver approved the 1.0.19 GitHub prerelease on 2026-12-28. Runtime QA remains manual.
+
+## Local 1.0.18 — Personal subprojects and favourite destinations
+
+Personal is a fixed root. Its children have parent ID 0, reserved solely for
+parent references. Personal itself keeps its original session and sidebar.
+Create children by right-click or drop a project onto Personal. Its children
+appear immediately beneath it and support the same folding and movement rules.
+Version 1.0.17 cannot load a library with parent ID 0.
+
+A single native dialog asks where to add files, folders or new weblinks
+when the target has children. This Project Only is the default. Include All
+Subprojects adds references to the parent and its current children together.
+Cancel or Escape writes nothing. Existing child bookmarks keep their labels.
+Common, explicit All projects, removal and edits bypass the dialog. No later
+inheritance. Check Personal and a named parent, a multi-item drag, Tag,
+View in, a new weblink, Escape, and persistence after restarting manually.
+Private testing only. No commit or publication.
+
+## Local 1.0.17 — subprojects and folder bookmark copies
+
+Oliver requested a private test update. Wait for his feedback and explicit
+approval before committing or publishing. The public release remains 1.0.16.
+
+Drag onto the middle of a project row to nest it. The top and bottom edges
+reorder siblings. A disclosure arrow folds each family. New Subproject creates
+a child directly. Move to Top Level promotes it again. A parent with children
+cannot be nested or removed. Project IDs, tabs and terminals stay with each
+project. Names are unique among siblings. Personal remains reserved. Existing
+projects without a parent field load as top-level projects.
+
+Generate New creates a sibling with independent folder bookmarks and labels,
+starting at Home. It copies no files, tabs, live sessions, credentials, Todoist
+links or time counters. Common remains shared. Check two children with the
+same name under different parents, collapse and restore, drag between parents,
+rename and edit copied bookmarks, and verify after a restart.
 
 ## 1.0.16 — SSH upload conflicts
 

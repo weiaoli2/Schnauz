@@ -310,7 +310,7 @@ fn check_tab_project_dialog(window: gpui::WindowHandle<Fixture>, cx: &mut App) {
     let original=window.update(cx,|f,w,cx|f.browser.update(cx,|b,cx| {
         let original=b.projects.clone();let layout=b.capture_layout();
         let first=b.projects.items.iter().map(|p|p.id).max().unwrap_or(0)+1;
-        for i in 0..12 {b.projects.items.push(projects::Project {id:first+i,name:format!("Destination project {i}"),layout:layout.clone(),sidebar:Default::default()});}
+        for i in 0..12 {b.projects.items.push(projects::Project { parent: None, independent_labels: false,id:first+i,name:format!("Destination project {i}"),layout:layout.clone(),sidebar:Default::default()});}
         b.open_tab_project_move(b.active_tab().id,w,cx);original
     })).unwrap();
     for _ in 0..3 {cx.update_window(*window,|_,w,cx|{w.refresh();w.draw(cx).clear();}).unwrap();}

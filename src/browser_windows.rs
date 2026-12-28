@@ -11,9 +11,11 @@ pub(super) fn initialize_project_library(cx:&mut App) {
         projects::Library::load_migrating(&dir.join("projects.json"),&dir.join("workspaces.json"),read_path_list("bookmarks.txt"))
             .map_err(|e|format!("Couldn't read projects: {e}. The existing file has been preserved.")));
     let (mut library,mut error)=match loaded {Ok(l)=>(l,None),Err(e)=>(projects::Library::default(),Some(e))};
-    if error.is_none() && library.migrate_sidebar(load_sftp_servers()) {
-        if let Some(path)=config_file("projects.json") {
-            if let Err(e)=library.save(&path) {error=Some(format!("Couldn't migrate project sidebar: {e}"));}
+    if error.is_none() {
+        if let Some(path) = config_file("projects.json") {
+            if let Err(e) = library.prepare_storage(&path, load_sftp_servers()) {
+                error = Some(format!("Projects are read-only. Couldn't upgrade the project file: {e}"));
+            }
         }
     }
     cx.set_global(ProjectLibraryGlobal(library,error));

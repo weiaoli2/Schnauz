@@ -251,7 +251,7 @@ fn update_shortcuts(shortcuts: &mut Vec<Shortcut>, mut shortcut: Shortcut, add: 
     }
 }
 
-/// Validate the captured reference, then label the same destination everywhere.
+/// Generated projects own their folder labels. Other favourites retain shared labels.
 pub(crate) fn edit_shortcut_label(
     library: &mut Library, project: Option<u64>, common: bool,
     original: &Shortcut, alias: &str, add_on: &str,
@@ -274,9 +274,20 @@ pub(crate) fn edit_shortcut_label(
     if item.alias != original.alias || item.add_on != original.add_on {
         return Err("This label changed in another window. Open the editor again.".into());
     }
+    if !common && original.kind == Section::Folders {
+        if let Some(copy) = library.items.iter_mut().find(|p| Some(p.id) == project && p.independent_labels) {
+            let item = copy.sidebar.shortcuts.iter_mut().find(|s| s.same_place(original)).unwrap();
+            item.alias = alias.into();
+            item.add_on = add_on.into();
+            return Ok(());
+        }
+    }
     for item in library.common_shortcuts.iter_mut()
         .chain(library.personal_sidebar.shortcuts.iter_mut())
-        .chain(library.items.iter_mut().flat_map(|p| p.sidebar.shortcuts.iter_mut()))
+        .chain(library.items.iter_mut().flat_map(|p| {
+            let independent = p.independent_labels;
+            p.sidebar.shortcuts.iter_mut().filter(move |s| !independent || s.kind != Section::Folders)
+        }))
         .filter(|s| s.same_place(original))
     {
         item.alias = alias.into();
@@ -388,6 +399,10 @@ fn legacy_kind(path: &Path, fallback: Section) -> Section {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Project {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    #[serde(default)]
+    pub independent_labels: bool,
     pub id: u64,
     pub name: String,
     pub layout: Layout,
@@ -420,10 +435,12 @@ pub(crate) struct Library {
     sidebar_migrated: bool,
 }
 
+const PROJECT_FORMAT: u32 = 2;
+
 impl Default for Library {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: PROJECT_FORMAT,
             items: Vec::new(),
             active: None,
             personal_layout: None,
@@ -435,13 +452,106 @@ impl Default for Library {
     }
 }
 
+// Parent references only. Real project IDs start at 1. Personal itself
+// continues to use None for active sessions, shortcuts and time tracking.
+pub(crate) const PERSONAL_PARENT: u64 = 0;
+
 impl Library {
+    fn valid_parent(&self, id: u64) -> bool {
+        id == PERSONAL_PARENT || self.items.iter().any(|p| p.id == id && p.parent.is_none())
+    }
+
+    pub fn children_of(&self, project: Option<u64>) -> Vec<u64> {
+        let parent = Some(project.unwrap_or(PERSONAL_PARENT));
+        self.items.iter().filter(|p| p.parent == parent).map(|p| p.id).collect()
+    }
+
+    pub fn add_project_favourites(
+        &mut self,
+        project: Option<u64>,
+        children: &[u64],
+        shortcuts: Vec<Shortcut>,
+    ) -> Result<usize, String> {
+        if self.sidebar_for(project).is_none() ||
+            (!children.is_empty() && self.children_of(project) != children) {
+            return Err("The projects changed. Please add the favourites again.".into());
+        }
+        for &id in children {
+            let child = self.sidebar_for_mut(Some(id)).unwrap();
+            for shortcut in &shortcuts {
+                if !child.contains(shortcut) {
+                    child.set_shortcut(shortcut.clone(), true);
+                }
+            }
+        }
+        let sidebar = self.sidebar_for_mut(project).unwrap();
+        let before = sidebar.shortcuts.len();
+        for shortcut in shortcuts {
+            sidebar.set_shortcut(shortcut, true);
+        }
+        Ok(sidebar.shortcuts.len() - before)
+    }
+
     pub fn web_links(&self, project: Option<u64>, common: bool) -> Option<&Vec<WebLink>> {
         if common { Some(&self.common_web_links) } else { self.sidebar_for(project).map(|s| &s.web_links) }
     }
     pub fn web_links_mut(&mut self, project: Option<u64>, common: bool) -> Option<&mut Vec<WebLink>> {
         if common { Some(&mut self.common_web_links) } else { self.sidebar_for_mut(project).map(|s| &mut s.web_links) }
     }
+    pub fn label(&self, project: &Project) -> String {
+        if project.parent == Some(PERSONAL_PARENT) { return format!("Personal › {}", project.name); }
+        match project.parent.and_then(|id| self.items.iter().find(|p| p.id == id)) {
+            Some(parent) => format!("{} › {}", parent.name, project.name),
+            None => project.name.clone(),
+        }
+    }
+
+    pub fn has_children(&self, id: u64) -> bool {
+        self.items.iter().any(|p| p.parent == Some(id))
+    }
+
+    // Keep siblings in manual order and each family contiguous for all pickers.
+    fn group_projects(&mut self) {
+        let mut roots = Vec::new();
+        let mut children = std::collections::HashMap::<u64, Vec<Project>>::new();
+        for project in self.items.drain(..) {
+            if let Some(id) = project.parent {
+                children.entry(id).or_default().push(project);
+            } else {
+                roots.push(project);
+            }
+        }
+        self.items.extend(children.remove(&PERSONAL_PARENT).unwrap_or_default());
+        for root in roots {
+            let id = root.id;
+            self.items.push(root);
+            self.items.extend(children.remove(&id).unwrap_or_default());
+        }
+        debug_assert!(children.is_empty());
+    }
+
+    pub fn move_project(&mut self, id: u64, parent: Option<u64>) -> Result<bool, String> {
+        let project = self.items.iter().find(|p| p.id == id).ok_or("Project no longer exists.")?;
+        if project.parent == parent { return Ok(false); }
+        if let Some(target) = parent {
+            if id == target || self.has_children(id) ||
+                !self.valid_parent(target) {
+                return Err("Only one level of subprojects is supported.".into());
+            }
+        }
+        if self.name_taken(parent, &project.name, Some(id)) {
+            return Err("A project with this name already exists there. Rename it first.".into());
+        }
+        self.items.iter_mut().find(|p| p.id == id).unwrap().parent = parent;
+        self.group_projects();
+        Ok(true)
+    }
+
+    fn name_taken(&self, parent: Option<u64>, name: &str, except: Option<u64>) -> bool {
+        let key = name.trim().to_lowercase();
+        self.items.iter().any(|p| Some(p.id) != except && p.parent == parent && p.name.trim().to_lowercase() == key)
+    }
+
     pub fn reorder_project(&mut self, source: u64, target: u64, after: bool) -> bool {
         let Some(from) = self.items.iter().position(|p| p.id == source) else {
             return false;
@@ -449,7 +559,10 @@ impl Library {
         let Some(to) = self.items.iter().position(|p| p.id == target) else {
             return false;
         };
-        reorder(&mut self.items, from, to, after)
+        if self.items[from].parent != self.items[to].parent { return false; }
+        let changed = reorder(&mut self.items, from, to, after);
+        if changed { self.group_projects(); }
+        changed
     }
 
     pub fn set_common_shortcut(&mut self, shortcut: Shortcut, add: bool) {
@@ -464,8 +577,15 @@ impl Library {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error),
         };
-        let mut stored: serde_json::Value = serde_json::from_slice(&bytes)
+        Self::decode(&bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> io::Result<Self> {
+        let mut stored: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if !matches!(stored.get("version").and_then(|v| v.as_u64()), Some(1 | 2)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown project file version"));
+        }
         if let Some(root) = stored.as_object_mut() {
             merge_old_favorites(root, "personal_favorites", "personal_sidebar")?;
             if let Some(items) = root.get_mut("items").and_then(|v| v.as_array_mut()) {
@@ -478,12 +598,12 @@ impl Library {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
-        if library.version != 1
-            || library.items.iter().any(|project| {
+        if library.items.iter().any(|project| {
                 project.id == 0
                     || !ids.insert(project.id)
                     || valid_name(&project.name).is_err()
-                    || !names.insert(project.name.trim().to_lowercase())
+                    || !names.insert((project.parent, project.name.trim().to_lowercase()))
+                    || project.parent.is_some_and(|id| !library.valid_parent(id))
             })
         {
             return Err(io::Error::new(
@@ -491,6 +611,7 @@ impl Library {
                 "Invalid project library",
             ));
         }
+        library.group_projects();
         let common = std::mem::take(&mut library.common_shortcuts);
         for shortcut in common {
             library.set_common_shortcut(shortcut, true);
@@ -502,10 +623,15 @@ impl Library {
     }
 
     pub fn load_migrating(path: &Path, legacy: &Path, favorites: Vec<PathBuf>) -> io::Result<Self> {
-        if path.exists() {
-            return Self::load(path);
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => return Self::decode(&fs::read(path)?),
+            Ok(_) => return Err(io::Error::other("Expected a regular projects.json file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         let mut library = Self::load(legacy)?;
+        // A legacy import leaves workspaces.json itself intact.
+        library.version = PROJECT_FORMAT;
         for path in favorites {
             library
                 .personal_sidebar
@@ -514,11 +640,43 @@ impl Library {
         Ok(library)
     }
 
+    /// Called once before any window or autosave starts. Keep the validated
+    /// library available for reading if upgrading the file fails.
+    pub fn prepare_storage(&mut self, path: &Path, servers: Vec<SftpServer>) -> io::Result<()> {
+        let mut next = self.clone();
+        let sidebar_changed = next.migrate_sidebar(servers);
+        if self.version == PROJECT_FORMAT && !sidebar_changed && path.try_exists()? {
+            return Ok(());
+        }
+        next.version = PROJECT_FORMAT;
+        let encoded = serde_json::to_vec_pretty(&next).map_err(io::Error::other)?;
+        if Self::decode(&encoded)? != next {
+            return Err(io::Error::other("Project data did not survive conversion"));
+        }
+        if self.version == 1 || path.try_exists()? {
+            let original = fs::read(path)?;
+            if Self::decode(&original)? != *self {
+                return Err(io::Error::other("Projects changed during startup"));
+            }
+            if self.version == 1 {
+                backup_v1(path, &original)?;
+            }
+            if fs::read(path)? != original {
+                return Err(io::Error::other("Projects changed during backup"));
+            }
+        }
+        crate::persistence::write_now(path, &encoded)?;
+        *self = next;
+        Ok(())
+    }
+
     pub fn migrate_sidebar(&mut self, servers: Vec<SftpServer>) -> bool {
         if self.sidebar_migrated {
             return false;
         }
-        self.personal_sidebar.servers = servers;
+        if self.personal_sidebar.servers.is_empty() {
+            self.personal_sidebar.servers = servers;
+        }
         self.sidebar_migrated = true;
         true
     }
@@ -563,17 +721,34 @@ impl Library {
     }
 
     pub fn create(&mut self, name: &str, layout: Layout) -> Result<u64, String> {
+        self.create_at(name, layout, None)
+    }
+
+    pub fn generate(&mut self, source: Option<u64>, name: &str, layout: Layout) -> Result<u64, String> {
+        let parent = source.and_then(|id| self.items.iter().find(|p| p.id == id)).and_then(|p| p.parent);
+        let mut sidebar = Sidebar::default();
+        for folder in self.sidebar_for(source).ok_or("Source project no longer exists.")?
+            .shortcuts.iter().filter(|s| s.kind == Section::Folders) {
+            sidebar.set_shortcut(folder.clone(), true);
+        }
+        let id = self.create_at(name, layout, parent)?;
+        let project = self.items.iter_mut().find(|p| p.id == id).unwrap();
+        project.sidebar = sidebar;
+        project.independent_labels = true;
+        Ok(id)
+    }
+
+    pub fn create_at(&mut self, name: &str, layout: Layout, parent: Option<u64>) -> Result<u64, String> {
+        if parent.is_some_and(|id| !self.valid_parent(id)) {
+            return Err("Choose a top-level project as the parent.".into());
+        }
         let name = valid_name(name)?;
         if name.eq_ignore_ascii_case("Personal") {
             return Err(
                 "Personal is reserved for your general browsing. Choose another name.".into(),
             );
         }
-        if self
-            .items
-            .iter()
-            .any(|project| project.name.to_lowercase() == name.to_lowercase())
-        {
+        if self.name_taken(parent, &name, None) {
             return Err("That name is already used. Choose another name.".into());
         }
         if layout.tab_count() == 0 {
@@ -588,22 +763,20 @@ impl Library {
             .checked_add(1)
             .ok_or("Cannot create another project")?;
         self.items.push(Project {
+            parent, independent_labels: false,
             id,
             name,
             layout,
             sidebar: Sidebar::default(),
         });
+        self.group_projects();
         Ok(id)
     }
 
     pub fn set_name(&mut self, id: u64, name: &str) -> Result<(), String> {
         let name = valid_name(name)?;
-        if name.eq_ignore_ascii_case("Personal")
-            || self
-                .items
-                .iter()
-                .any(|p| p.id != id && p.name.to_lowercase() == name.to_lowercase())
-        {
+        let parent = self.items.iter().find(|p| p.id == id).ok_or("Project no longer exists")?.parent;
+        if name.eq_ignore_ascii_case("Personal") || self.name_taken(parent, &name, Some(id)) {
             return Err("That project name is reserved or already used. Choose another name.".into());
         }
         self.items
@@ -673,6 +846,28 @@ fn valid_name(name: &str) -> Result<String, String> {
         return Err("Use up to 120 characters without line breaks.".into());
     }
     Ok(name.to_string())
+}
+
+/// Keep the exact pre-upgrade bytes alongside the settings. Reuse an
+/// identical backup on retry, never overwrite a previous installation's copy.
+fn backup_v1(path: &Path, original: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let backup = path.with_file_name("projects.v1.backup.json");
+    let mut target = backup.clone();
+    if backup.try_exists()? {
+        if fs::symlink_metadata(&backup)?.is_file() && fs::read(&backup)? == original {
+            return Ok(());
+        }
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        target = path.with_file_name(format!("projects.v1.backup-{stamp}.json"));
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&target)?;
+    file.write_all(original)?;
+    file.sync_all()?;
+    if fs::read(target)? != original {
+        return Err(io::Error::other("Project backup could not be verified"));
+    }
+    Ok(())
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -747,7 +942,7 @@ mod tests {
             let original = Shortcut::local("/fixture/shared".into(), kind);
             let mut library = Library::default();
             let project = 1;
-            library.items.push(Project { id: project, name: "Other".into(),
+            library.items.push(Project { parent: None, independent_labels: false, id: project, name: "Other".into(),
                 layout: Layout { panes: Vec::new(), active_pane: 0, split_ratio: 0.5 },
                 sidebar: Sidebar::default() });
             library.personal_sidebar.shortcuts = vec![original.clone()];
@@ -941,6 +1136,92 @@ mod tests {
     }
 
     #[test]
+    fn personal_children_and_favourite_destinations_are_scoped() {
+        let scratch = Scratch::new();
+        let layout = Layout {
+            panes: vec![SavedPane { tabs: vec![tab(scratch.0.clone())], active: 0 }],
+            active_pane: 0, split_ratio: 0.5,
+        };
+        let mut library = Library::default();
+        let work = library.create("Work", layout.clone()).unwrap();
+        let unrelated = library.create_at("Notes", layout.clone(), Some(work)).unwrap();
+        let notes = library.create_at("Notes", layout.clone(), Some(PERSONAL_PARENT)).unwrap();
+        let moved = library.create("Photos", layout).unwrap();
+        library.move_project(moved, Some(PERSONAL_PARENT)).unwrap();
+        let children = library.children_of(None);
+        assert_eq!(children, [notes, moved]);
+        assert_eq!(library.label(&library.items[0]), "Personal › Notes");
+        assert!(library.move_project(work, Some(PERSONAL_PARENT)).is_err());
+        assert!(library.move_project(notes, Some(work)).is_err());
+        let file = Shortcut::local(scratch.0.join("file"), Section::Files);
+        let folder = Shortcut::local(scratch.0.clone(), Section::Folders);
+        library.add_project_favourites(None, &[], vec![file.clone()]).unwrap();
+        assert!(library.personal_sidebar.contains(&file));
+        assert!(!library.sidebar_for(Some(notes)).unwrap().contains(&file));
+        for _ in 0..2 {
+            library.add_project_favourites(None, &children, vec![file.clone(), folder.clone()]).unwrap();
+        }
+        for id in [None, Some(notes), Some(moved)] {
+            assert_eq!(library.sidebar_for(id).unwrap().shortcuts.len(), 2);
+        }
+        assert!(!library.sidebar_for(Some(unrelated)).unwrap().contains(&file));
+        assert!(!library.common_contains(&file));
+        let path = scratch.0.join("projects.json");
+        library.save(&path).unwrap();
+        assert_eq!(Library::load(&path).unwrap(), library);
+        library.move_project(moved, None).unwrap();
+        let before = library.clone();
+        assert!(library.add_project_favourites(None, &children, vec![folder]).is_err());
+        assert_eq!(before, library);
+    }
+
+    #[test]
+    fn one_level_projects_and_generated_folders_survive_reload() {
+        let scratch = Scratch::new();
+        let layout = Layout {
+            panes: vec![SavedPane { tabs: vec![tab(scratch.0.clone())], active: 0 }],
+            active_pane: 0, split_ratio: 0.5,
+        };
+        let mut library = Library::default();
+        let a = library.create("First", layout.clone()).unwrap();
+        let b = library.create("Second", layout.clone()).unwrap();
+        let child = library.create("Web", layout.clone()).unwrap();
+        library.active = Some(child);
+        library.move_project(child, Some(a)).unwrap();
+        let other = library.create_at("Web", layout.clone(), Some(b)).unwrap();
+        assert!(library.create_at(" WEB ", layout.clone(), Some(a)).is_err());
+        assert!(library.move_project(child, Some(b)).is_err());
+        assert!(library.move_project(a, Some(b)).is_err());
+        assert!(library.move_project(a, Some(child)).is_err());
+        assert!(library.create_at("Nested", layout.clone(), Some(child)).is_err());
+        assert_eq!(library.active, Some(child));
+        let folder = Shortcut::local(scratch.0.clone(), Section::Folders);
+        library.sidebar_mut().set_shortcut(folder.clone(), true);
+        library.sidebar_mut().set_path(Section::Files, scratch.0.join("file"), true);
+        library.sidebar_mut().todoist_create_request = Some("fixture".into());
+        let copy = library.generate(Some(child), "Copy", layout.clone()).unwrap();
+        let duplicate = library.sidebar_for(Some(copy)).unwrap();
+        assert_eq!(duplicate.shortcuts, vec![folder.clone()]);
+        assert!(duplicate.todoist_create_request.is_none());
+        assert!(library.set_name(copy, "web").is_err());
+        edit_shortcut_label(&mut library, Some(copy), false, &folder, "New", "").unwrap();
+        assert_eq!(library.sidebar().shortcuts[0], folder);
+        edit_shortcut_label(&mut library, Some(child), false, &folder, "Original", "").unwrap();
+        assert_eq!(library.sidebar_for(Some(copy)).unwrap().shortcuts[0].alias, "New");
+        assert!(library.reorder_project(b, a, false));
+        assert_eq!(library.items.iter().map(|p| p.id).collect::<Vec<_>>(), [b, other, a, child, copy]);
+        library.move_project(other, None).unwrap();
+        assert!(library.move_project(child, None).is_err());
+        let path = scratch.0.join("projects.json");
+        library.save(&path).unwrap();
+        assert_eq!(Library::load(&path).unwrap(), library);
+        let mut invalid = library;
+        invalid.items.iter_mut().find(|p| p.id == copy).unwrap().parent = Some(child);
+        invalid.save(&path).unwrap();
+        assert!(Library::load(&path).is_err());
+    }
+
+    #[test]
     fn saves_and_restores_unicode_names_and_unusual_paths() {
         let scratch = Scratch::new();
         let folder = scratch.0.join("Design\t2026\n素材");
@@ -991,6 +1272,67 @@ mod tests {
         assert_eq!(restored.panes[0].active, 1);
         assert_eq!(restored.panes[0].tabs[1].path, b);
         assert_eq!(restored.split_ratio, 0.8);
+    }
+
+    #[test]
+    fn startup_upgrades_v1_once_and_preserves_personal_children() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("projects.json");
+        let legacy = scratch.0.join("workspaces.json");
+        let backup = scratch.0.join("projects.v1.backup.json");
+        let mut original = Library::default();
+        original.version = 1;
+        original.sidebar_migrated = true;
+        original.common_shortcuts.clear();
+        let layout = Layout {
+            panes: vec![SavedPane { tabs: vec![tab(scratch.0.clone())], active: 0 }],
+            active_pane: 0, split_ratio: 0.5,
+        };
+        let root = original.create("Work", layout.clone()).unwrap();
+        original.create_at("Notes", layout.clone(), Some(root)).unwrap();
+        let child = original.create_at("Notes", layout, Some(PERSONAL_PARENT)).unwrap();
+        original.active = Some(child);
+        original.sidebar_mut().set_path(Section::Folders, scratch.0.join("missing"), true);
+        let bytes = serde_json::to_vec(&original).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let mut loaded = Library::load_migrating(&path, &legacy, vec![]).unwrap();
+        loaded.prepare_storage(&path, vec![]).unwrap();
+        original.version = PROJECT_FORMAT;
+        assert_eq!(loaded, original);
+        assert_eq!(Library::load(&path).unwrap(), original);
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        let compact = serde_json::to_vec(&loaded).unwrap();
+        fs::write(&path, &compact).unwrap();
+        loaded.prepare_storage(&path, vec![]).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), compact);
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+    }
+
+    #[test]
+    fn clean_install_and_failed_migrations_do_not_overwrite_data() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("projects.json");
+        let legacy = scratch.0.join("workspaces.json");
+        let backup = scratch.0.join("projects.v1.backup.json");
+        let mut fresh = Library::load_migrating(&path, &legacy, vec![]).unwrap();
+        fresh.prepare_storage(&path, vec![]).unwrap();
+        assert_eq!(Library::load(&path).unwrap().version, PROJECT_FORMAT);
+        assert!(!backup.exists());
+        let old = br#"{"version":1,"items":[]}"#;
+        fs::write(&path, old).unwrap();
+        let mut loaded = Library::load_migrating(&path, &legacy, vec![]).unwrap();
+        let future = br#"{"version":999,"items":[]}"#;
+        fs::write(&path, future).unwrap();
+        assert!(loaded.prepare_storage(&path, vec![]).is_err());
+        assert!(Library::load_migrating(&path, &legacy, vec![]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), future);
+        fs::write(&path, old).unwrap();
+        fs::write(&backup, b"prior backup").unwrap();
+        loaded.prepare_storage(&path, vec![]).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), b"prior backup");
+        assert!(fs::read_dir(&scratch.0).unwrap().flatten().any(|entry|
+            entry.file_name().to_string_lossy().starts_with("projects.v1.backup-")
+                && fs::read(entry.path()).unwrap() == old));
     }
 
     #[test]
