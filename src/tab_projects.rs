@@ -238,7 +238,10 @@ fn session(layout: &projects::Layout) -> ProjectSession {
                     .map(|saved| {
                         let mut tab = Tab::new(saved.path.clone());
                         tab.view = view_mode_from_key(&saved.view).unwrap_or(ViewMode::List);
-                        tab.sort_key = sort_key_from_name(&saved.sort).unwrap_or(SortKey::None);
+                        // Only a matching folder view can enable the optional date column.
+                        tab.sort_key = sort_key_from_name(&saved.sort)
+                            .filter(|key| *key != SortKey::ContentModified)
+                            .unwrap_or(SortKey::None);
                         tab.sort_asc = saved.ascending;
                         tab.entry_filter = saved.filter;
                         tab.show_hidden = saved.show_hidden;
@@ -378,7 +381,21 @@ impl Schnauz {
         // Commit both project layouts before touching any live tab. Failure
         // leaves selection, ownership and every terminal exactly where they were.
         self.persist_library(library, cx)?;
-        let moved = self.panes[pane].tabs.remove(index);
+        let mut moved = self.panes[pane].tabs.remove(index);
+        if moved.remote.is_none() {
+            let views = self.folder_views.borrow();
+            if let Some(style) = views.resolve_project(target, &moved.current_dir) {
+                list_ui::apply_style(&mut moved, style);
+            } else if moved.list_layout.contains(Column::ContentModified) {
+                moved.list_layout.toggle(Column::ContentModified);
+                if moved.sort_key == SortKey::ContentModified {
+                    moved.sort_key = SortKey::None;
+                    moved.sort_asc = true;
+                    sort_default(&mut moved.entries);
+                    moved.recompute_results();
+                }
+            }
+        }
         let p = &mut self.panes[pane];
         if p.active > index {
             p.active -= 1;

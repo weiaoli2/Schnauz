@@ -30,9 +30,10 @@ pub(crate) enum Column {
     Extension,
     Permissions,
     Location,
+    ContentModified,
 }
 impl Column {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Name,
         Self::Kind,
         Self::Modified,
@@ -41,6 +42,7 @@ impl Column {
         Self::Extension,
         Self::Permissions,
         Self::Location,
+        Self::ContentModified,
     ];
     pub fn key(self) -> usize {
         Self::ALL.iter().position(|c| *c == self).unwrap()
@@ -50,6 +52,7 @@ impl Column {
             Self::Name => "Name",
             Self::Kind => "Kind",
             Self::Modified => "Date Modified",
+            Self::ContentModified => "Content Modified",
             Self::Size => "Size",
             Self::Created => "Date Created",
             Self::Extension => "Extension",
@@ -61,7 +64,7 @@ impl Column {
         match self {
             Self::Name => 320.,
             Self::Kind => 165.,
-            Self::Modified | Self::Created => 185.,
+            Self::Modified | Self::Created | Self::ContentModified => 185.,
             Self::Size => 90.,
             Self::Extension => 90.,
             Self::Permissions => 160.,
@@ -426,6 +429,26 @@ mod tests {
         assert_eq!(lib.sticky(Some(8), folder), ["b"]);
         lib.remove_project(7);
         assert!(lib.sticky(Some(7), folder).is_empty());
+    }
+
+    #[test]
+    fn content_date_layout_and_sort_stay_in_their_project() {
+        let mut lib = Library::open(None);
+        let path = Path::new("/work");
+        let mut view = FolderView::default();
+        assert!(!view.list.contains(Column::ContentModified));
+        view.list.toggle(Column::ContentModified);
+        view.list.move_before(Column::ContentModified, Some(Column::Kind));
+        view.list.set_width(Column::ContentModified, 202.);
+        view.sort = "content_modified".into();
+        view.ascending = false;
+        lib.remember_scoped(Scope::Project(Some(7)), path.into(), view.clone(), false);
+        let mut restored = Library::open(None);
+        restored.data = serde_json::from_slice(&serde_json::to_vec(&lib.data).unwrap()).unwrap();
+        assert_eq!(restored.resolve_project(Some(7), path), Some(&view));
+        assert!(restored.resolve_project(Some(7), &path.join("sub")).is_none());
+        assert!(restored.resolve_project(Some(8), path).is_none());
+        assert!(restored.resolve_project(None, path).is_none());
     }
 
     #[test]

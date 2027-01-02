@@ -435,6 +435,7 @@ mod tests {
                 link: None,
                 size: 0,
                 modified: None,
+                content_modified: None,
                 modified_date_only: false,
                 created: None,
                 mode: None,

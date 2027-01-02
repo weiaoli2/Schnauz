@@ -8,7 +8,26 @@ struct QueryLayout {
     offset: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultColumn {
+    Name,
+    Location,
+    Modified,
+    Size,
+}
+
+impl ResultColumn {
+    fn layout(self, cell: gpui::Div) -> gpui::Div {
+        match self {
+            Self::Name | Self::Location => cell.flex_1().min_w_0(),
+            Self::Modified => cell.flex_none().w(relative(0.30)).max_w(px(165.)),
+            Self::Size => cell.flex_none().w(relative(0.15)).max_w(px(78.)),
+        }
+    }
+}
+
 pub(super) struct State {
+    sort: Option<(ResultColumn, bool)>,
     layout: Rc<RefCell<Option<QueryLayout>>>,
     pub(super) dragging: bool,
     pub(super) owner: u64,
@@ -35,6 +54,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            sort: None,
             layout: Default::default(),
             dragging: false,
             owner: 0,
@@ -61,6 +81,47 @@ impl Default for State {
     }
 }
 impl State {
+    // The keyboard cursor is an index, while selection and preview use paths.
+    fn sort_results(&self, items: &mut [PaletteItem], selected: &mut usize, has_selection: bool) {
+        let Some((column, ascending)) = self.sort else { return };
+        let cursor = items.get(*selected).filter(|_| has_selection).map(|item| item.action.clone());
+        *selected = 0;
+        fn ordered<T: Ord>(a: Option<T>, b: Option<T>, ascending: bool) -> std::cmp::Ordering {
+            // Keep missing dates and blank folder sizes last in both directions.
+            match (a, b) {
+                (Some(a), Some(b)) if ascending => a.cmp(&b),
+                (Some(a), Some(b)) => b.cmp(&a),
+                (left, right) => right.is_some().cmp(&left.is_some()),
+            }
+        }
+        match column {
+            ResultColumn::Name | ResultColumn::Location => {
+                // Preserve the order of equal keys across incoming batches.
+                if !ascending { items.reverse(); }
+                items.sort_by_cached_key(|item| {
+                    let Action::Open(path, _) = &item.action;
+                    if column == ResultColumn::Name {
+                        item.title.to_lowercase()
+                    } else {
+                        path.parent().map(display_path).unwrap_or_default().to_lowercase()
+                    }
+                });
+                if !ascending {
+                    items.reverse();
+                }
+            }
+            ResultColumn::Modified => items.sort_by(|a, b| ordered(a.modified, b.modified, ascending)),
+            ResultColumn::Size => items.sort_by(|a, b| ordered(
+                (!a.is_dir).then_some(a.size), (!b.is_dir).then_some(b.size), ascending,
+            )),
+        }
+        if let Some(Action::Open(path, _)) = cursor {
+            if let Some(row) = items.iter().position(|item| matches!(&item.action, Action::Open(p, _) if *p == path)) {
+                *selected = row;
+            }
+        }
+    }
+
     pub fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Release);
         self.busy = false;
@@ -415,22 +476,29 @@ impl Schnauz {
                     .update(cx, |this, cx| {
                         // The token identifies this exact query even across tab moves.
                         let foreground = this.palette_open && Arc::ptr_eq(&this.file_search.cancel, &cancel);
-                        let (state, items) = if foreground {
-                            (&mut this.file_search, &mut this.palette_items)
+                        let has_selection = this.find_tab_mut(owner).is_some_and(|tab| !tab.selection.is_empty());
+                        let (state, items, selected) = if foreground {
+                            (&mut this.file_search, &mut this.palette_items, &mut this.selected)
                         } else if let Some(saved) = this.find_tab_mut(owner)
                             .and_then(|tab| tab.parked_search.as_mut())
                             .filter(|s| Arc::ptr_eq(&s.state.cancel, &cancel)) {
-                            (&mut saved.state, &mut saved.items)
+                            (&mut saved.state, &mut saved.items, &mut saved.selected)
                         } else {
                             return false;
                         };
+                        let old_len = items.len();
                         for update in updates {
                             state.progress = update.progress;
                             items.extend(update.hits.into_iter().map(|hit| PaletteItem {
+                                modified: hit.modified,
+                                size: hit.size,
                                 title: path_label(&hit.path),
                                 action: Action::Open(hit.path, hit.is_dir),
                                 is_dir: hit.is_dir,
                             }));
+                        }
+                        if items.len() != old_len {
+                            state.sort_results(items, selected, has_selection);
                         }
                         state.busy = !done;
                         if disconnected && !complete {
@@ -956,14 +1024,40 @@ impl Schnauz {
                     .border_color(rgb(t.border))
                     .text_size(px(UI_SMALL_FONT_SIZE))
                     .text_color(rgb(t.text_muted))
-                    .child(div().flex_1().min_w_0().child("Name"))
-                    .child(div().flex_1().min_w_0().child("Location")),
+                    .children([
+                        (ResultColumn::Name, "Name"),
+                        (ResultColumn::Location, "Location"),
+                        (ResultColumn::Modified, "Date Modified"),
+                        (ResultColumn::Size, "Size"),
+                    ].into_iter().map(|(column, label)| {
+                        let direction = state.sort.filter(|(key, _)| *key == column);
+                        let title = match direction {
+                            Some((_, true)) => format!("{label} ↑"),
+                            Some((_, false)) => format!("{label} ↓"),
+                            None => label.to_string(),
+                        };
+                        column.layout(div()).id((label, pane)).h_full().flex().items_center()
+                            .cursor_pointer().hover(|s| s.text_color(rgb(t.text)))
+                            .when(direction.is_some(), |s| s.text_color(rgb(t.accent)))
+                            .child(div().truncate().child(title))
+                            .tooltip(tip(format!("Sort by {label}")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.focus_result_pane(pane, cx);
+                                this.pending_click_rename = None;
+                                let has_selection = !this.tab(pane).selection.is_empty();
+                                let state = &mut this.file_search;
+                                let ascending = state.sort != Some((column, true));
+                                state.sort = Some((column, ascending));
+                                state.sort_results(&mut this.palette_items, &mut this.selected, has_selection);
+                                state.scroll.scroll_to_item(this.selected, ScrollStrategy::Top);
+                                cx.notify();
+                            }))
+                    })),
             );
         if !items.is_empty() {
             panel = panel.child(div().relative().flex_1().min_h_0()
                 .child(uniform_list(("file-search-results",pane),items.len(),cx.processor(move|this,range:std::ops::Range<usize>,_,cx| {
                     let width = this.browser_width(pane).max(1.);
-                    let cell_width = ((width-36.)/2.).max(0.);
                     range.filter_map(|i| {
                         let (state, items, _) = this.visible_search(pane);
                         let item = items.get(i)?;
@@ -977,7 +1071,7 @@ impl Schnauz {
                             .when(selected,|s|s.bg(rgb(t.selected)))
                             .when(!selected && this.is_ctx_target(path),|s|s.bg(rgb(t.hover)))
                             .when(!selected,|s|s.hover(|s|s.bg(rgb(t.hover))))
-                            .child(div().flex_none().w(px(cell_width)).min_w_0().flex().items_center().gap_2()
+                            .child(ResultColumn::Name.layout(div()).flex().items_center().gap_2()
                                 .child(div().flex_none().child(icon_element(path,*is_dir)))
                                 .child(div().id(("search-entry-name",i)).flex_1().min_w_0().flex()
                                     .when(this.quick_find_matches(pane, &item.title), |d| d.rounded_sm().bg(Theme::alpha(CHROME_HIGHLIGHT, 0x38)))
@@ -989,7 +1083,9 @@ impl Schnauz {
                                         this.suppress_entry_click = true;
                                     })))
                                 .children(cloud_status_icon(cloud,14.)))
-                            .child(div().flex_none().w(px(cell_width)).min_w_0().truncate().text_color(rgb(t.text_muted)).child(location))
+                            .child(ResultColumn::Location.layout(div()).truncate().text_color(rgb(t.text_muted)).child(location))
+                            .child(ResultColumn::Modified.layout(div()).truncate().text_color(rgb(t.text_muted)).child(format_date(item.modified)))
+                            .child(ResultColumn::Size.layout(div()).truncate().text_color(rgb(t.text_muted)).child(format_size(*is_dir, item.size)))
                             .on_click(cx.listener(move|this,ev:&ClickEvent,window,cx| {
                                 this.focus_result_pane(pane, cx);
                                 this.click_search_entry(i,false,ev,window,cx);

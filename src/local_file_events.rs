@@ -50,7 +50,8 @@ extern "C" {
 }
 struct State {
     roots: Vec<(PathBuf, PathBuf)>, // displayed path -> physical watched root
-    dirty: Mutex<HashSet<PathBuf>>,
+    content: HashSet<PathBuf>,
+    dirty: Mutex<(HashSet<PathBuf>, HashSet<PathBuf>)>,
 }
 unsafe extern "C" fn retain(info: *const c_void) -> *const c_void {
     unsafe {
@@ -97,7 +98,16 @@ unsafe extern "C" fn events(
         let event = Path::new(std::ffi::OsStr::from_bytes(name.to_bytes()));
         for (displayed, physical) in &state.roots {
             if affects(physical, event, flag) {
-                dirty.insert(displayed.clone());
+                dirty.0.insert(displayed.clone());
+            } else if event.parent().and_then(Path::parent) == Some(physical.as_path())
+                && state.content.contains(displayed) {
+                // In-place write one level down. Recompute just that folder.
+                // Overflow falls back to one refresh of the visible listing.
+                if dirty.1.len() >= 512 {
+                    dirty.0.insert(displayed.clone());
+                } else if let Some(name) = event.parent().and_then(Path::file_name) {
+                    dirty.1.insert(displayed.join(name));
+                }
             }
         }
     }
@@ -111,7 +121,7 @@ struct Stream {
 // folder worker. The only concurrent callback touches immutable roots + Mutex.
 unsafe impl Send for Stream {}
 impl Stream {
-    fn new(folders: &HashSet<PathBuf>) -> Option<Self> {
+    fn new(folders: &HashSet<PathBuf>, content: &HashSet<PathBuf>) -> Option<Self> {
         let roots: Vec<_> = folders
             .iter()
             .filter_map(|path| {
@@ -132,7 +142,8 @@ impl Stream {
         let names = NSArray::from_retained_slice(&names);
         let state = Arc::new(State {
             roots,
-            dirty: Mutex::new(HashSet::new()),
+            content: content.clone(),
+            dirty: Mutex::default(),
         });
         let mut context = Context {
             version: 0,
@@ -174,7 +185,7 @@ impl Stream {
             })
         }
     }
-    fn drain(&self) -> HashSet<PathBuf> {
+    fn drain(&self) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
         self.state
             .dirty
             .lock()
@@ -194,6 +205,7 @@ impl Drop for Stream {
 }
 pub(super) struct Watcher {
     folders: HashSet<PathBuf>,
+    content: HashSet<PathBuf>,
     stream: Option<Stream>,
     attempted: Instant,
 }
@@ -201,24 +213,26 @@ impl Watcher {
     pub(super) fn new() -> Self {
         Self {
             folders: HashSet::new(),
+            content: HashSet::new(),
             stream: None,
             attempted: Instant::now(),
         }
     }
-    pub(super) fn changes(&mut self, folders: Vec<PathBuf>) -> HashSet<PathBuf> {
+    pub(super) fn changes(&mut self, folders: Vec<PathBuf>, content: HashSet<PathBuf>) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
         let folders: HashSet<_> = folders.into_iter().collect();
-        let changed_roots = self.folders != folders;
+        let changed_roots = self.folders != folders || self.content != content;
         let retry = self.stream.is_none()
             && !folders.is_empty()
             && self.attempted.elapsed() >= Duration::from_secs(5);
         if changed_roots || retry {
             self.stream = None; // stop old scope before attaching the new one
             self.folders = folders;
+            self.content = content;
             self.attempted = Instant::now();
-            self.stream = Stream::new(&self.folders);
+            self.stream = Stream::new(&self.folders, &self.content);
             // Close the listing/registration gap without periodic full refresh.
             if self.stream.is_some() {
-                return self.folders.clone();
+                return (self.folders.clone(), HashSet::new());
             }
         }
         self.stream.as_ref().map(Stream::drain).unwrap_or_default()

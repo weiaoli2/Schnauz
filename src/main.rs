@@ -123,6 +123,7 @@ mod persistence;
 mod file_transfer;
 mod folder_watch;
 mod local_file_events;
+mod content_modified;
 mod folder_views;
 mod sticky;
 mod list_ui;
@@ -600,6 +601,7 @@ fn sort_key_name(k: SortKey) -> &'static str {
         SortKey::Name => "name",
         SortKey::Kind => "kind",
         SortKey::Modified => "modified",
+        SortKey::ContentModified => "content_modified",
         SortKey::Created => "created",
         SortKey::Size => "size",
         SortKey::Extension => "extension",
@@ -613,6 +615,7 @@ fn sort_key_from_name(s: &str) -> Option<SortKey> {
         "name" => SortKey::Name,
         "kind" => SortKey::Kind,
         "modified" => SortKey::Modified,
+        "content_modified" => SortKey::ContentModified,
         "created" => SortKey::Created,
         "size" => SortKey::Size,
         "extension" => SortKey::Extension,
@@ -808,6 +811,7 @@ struct Group {
 enum SidebarTarget {
     Common(projects::Shortcut),
     Project(Option<u64>),
+    ProjectStrip(Option<u64>),
     Favourite(projects::Shortcut),
     /// Empty sidebar space → offer "New Group".
     Empty,
@@ -824,6 +828,8 @@ enum SidebarTarget {
 /// One row in the command palette: a title, a gray subtitle (full path), and
 /// what happens on activation.
 struct PaletteItem {
+    modified: Option<SystemTime>,
+    size: u64,
     title: String,
     action: Action,
     is_dir: bool,
@@ -837,6 +843,7 @@ struct Entry {
     link: Option<remote_links::Target>,
     size: u64,
     modified: Option<SystemTime>,
+    content_modified: Option<SystemTime>,
     /// Remote long listings can provide a date without a time of day.
     modified_date_only: bool,
     created: Option<SystemTime>,
@@ -903,6 +910,7 @@ enum SortKey {
     Name,
     Kind,
     Modified,
+    ContentModified,
     Created,
     Size,
     Extension,
@@ -916,6 +924,7 @@ impl SortKey {
             SortKey::Name => "Name",
             SortKey::Kind => "Kind",
             SortKey::Modified => "Date Modified",
+            SortKey::ContentModified => "Content Modified",
             SortKey::Created => "Date Created",
             SortKey::Size => "Size",
             SortKey::Extension => "Extension",
@@ -1372,7 +1381,7 @@ struct Schnauz {
     common_bounds: Rc<RefCell<Option<Bounds<gpui::Pixels>>>>,
     common_drop_hover: bool,
     weblink_editor_open: bool,
-    favourite_prompt_open: bool,
+    project_prompt_open: bool,
     network_connecting: bool,
     network_status: Option<String>,
     weblink_draft: Option<web_links::Draft>,
@@ -1538,21 +1547,25 @@ impl Schnauz {
         // the old once-a-second cloud directory hashing.
         cx.spawn(async move |this, cx| {
             let mut watcher = folder_watch::Watcher::new();
+            let mut content = content_modified::Tracker::default();
             let mut maintenance = Instant::now();
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
-                let (dirs, previews) = match this.update(cx, |this, _| {
+                let (dirs, previews, content_roots) = match this.update(cx, |this, _| {
                     let dirs = this.panes.iter().map(|p| {
                         let tab = p.active_tab();
                         if tab.remote.is_some() || (tab.network.is_some() && !tab.network_connected) { return None; }
                         Some(tab.current_dir.clone())
                     }).collect::<Vec<_>>();
                     let previews = this.watched_preview_paths();
-                    (dirs, previews)
+                    let content_roots = this.panes.iter().map(|p| p.active_tab())
+                        .filter(|t| content_modified::enabled(this, t))
+                        .map(|t| t.current_dir.clone()).collect();
+                    (dirs, previews, content_roots)
                 }) { Ok(paths) => paths, Err(_) => break };
                 let folders = dirs.iter().flatten().cloned().collect();
-                let result=workers::run("schnauz-folder-watch",move||{let changed=watcher.browser_changes(folders,previews);(watcher,changed)}).await;
-                let Ok((returned,changed))=result else{break;};
+                let result=workers::run("schnauz-folder-watch",move||{let changed=watcher.browser_changes(folders,previews,content_roots);(watcher,changed)}).await;
+                let Ok((returned,(changed, children)))=result else{break;};
                 watcher=returned;
                 if this.update(cx, |this,cx| {
                     this.refresh_changed_previews(&changed, cx);
@@ -1570,6 +1583,7 @@ impl Schnauz {
                         }
 
                     }
+                    content.update(this, children, cx);
                     if maintenance.elapsed() >= Duration::from_secs(1) {
                         this.save_session(cx);
                         maintenance = Instant::now();
@@ -1683,7 +1697,7 @@ impl Schnauz {
             common_bounds: Rc::new(RefCell::new(None)),
             common_drop_hover: false,
             weblink_editor_open: false,
-            favourite_prompt_open: false,
+            project_prompt_open: false,
             network_connecting:false,network_status:None,
             weblink_draft: None,
             sidebar_order_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -5281,7 +5295,7 @@ impl Schnauz {
                     items.push(mi("Remove from Favourites", move |this, _, cx| this.set_project_shortcut(shortcut.clone(), false, cx)));
                 }
             },
-            SidebarTarget::Project(id) => {
+            SidebarTarget::Project(id) | SidebarTarget::ProjectStrip(id) => {
                 let tracked = time_tracking_ui::enabled(id, cx);
                 items.push(mi(if tracked { "Disable Time Tracking" } else { "Add Time Tracking" }, move |this, _, cx| {
                     if let Err(e)=time_tracking_ui::set_enabled(id, !tracked, cx) {this.set_notice(e,cx);}
@@ -5307,11 +5321,9 @@ impl Schnauz {
                 }
                 if let Some(id) = id {
                     items.push(mi("Rename…", move |this, window, cx| this.open_project_rename(id, window, cx)));
-                    items.push(MenuNode::Sep);
-                    if self.projects.has_children(id) {
-                        items.push(MenuNode::Disabled("Move subprojects before removing".into()));
-                    } else {
-                        items.push(mi("Remove project", move |this, _, cx| this.remove_project(id, cx)));
+                    if matches!(target, SidebarTarget::Project(_)) && !self.projects.has_children(id) {
+                        items.push(MenuNode::Sep);
+                        items.push(mi("Remove Project…", move |this, _, cx| this.confirm_project_removal(id, cx)));
                     }
                 }
             }
@@ -8269,7 +8281,7 @@ impl Schnauz {
                                 let icon = icon_element(&parent, true);
                                 items.push(
                                     file_row(
-                                        &Entry { name: "..".into(), is_dir: true, link: None, size: 0, modified: None, modified_date_only: false, created: None, mode: None, loaded: true, hidden_flag: false },
+                                        &Entry { name: "..".into(), is_dir: true, link: None, size: 0, modified: None, content_modified: None, modified_date_only: false, created: None, mode: None, loaded: true, hidden_flag: false },
                                         &base_dir,
                                         row_key,
                                         false,
@@ -11428,6 +11440,17 @@ fn sort_entries(entries: &mut [Entry], key: SortKey, asc: bool) {
                 (kind_label(&e.name, e.is_dir).to_lowercase(), e.name.to_lowercase())
             });
         }
+        SortKey::ContentModified => {
+            // Keep undated folders and files below dated folders in either direction.
+            entries.sort_by(|a, b| {
+                let group = |e: &Entry| (!e.is_folder(), e.content_modified.is_none());
+                group(a).cmp(&group(b)).then_with(|| {
+                    if asc { a.content_modified.cmp(&b.content_modified) }
+                    else { b.content_modified.cmp(&a.content_modified) }
+                }).then_with(|| a.name.cmp(&b.name))
+            });
+            return;
+        }
         SortKey::Modified => entries.sort_by_key(|e| e.modified),
         SortKey::Created => entries.sort_by_key(|e| e.created),
         SortKey::Size => entries.sort_by_key(|e| e.size),
@@ -12689,7 +12712,7 @@ mod tests {
         for v in [ViewMode::List, ViewMode::Icons] {
             assert!(view_mode_from_key(view_mode_key(v)) == Some(v));
         }
-        for k in [SortKey::None, SortKey::Name, SortKey::Kind, SortKey::Modified, SortKey::Created, SortKey::Size, SortKey::Extension, SortKey::Permissions] {
+        for k in [SortKey::None, SortKey::Name, SortKey::Kind, SortKey::Modified, SortKey::ContentModified, SortKey::Created, SortKey::Size, SortKey::Extension, SortKey::Permissions] {
             assert!(sort_key_from_name(sort_key_name(k)) == Some(k));
         }
     }

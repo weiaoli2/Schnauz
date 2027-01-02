@@ -219,12 +219,15 @@ impl Schnauz {
                 SortKey::Name,
                 SortKey::Kind,
                 SortKey::Modified,
+                SortKey::ContentModified,
                 SortKey::Created,
                 SortKey::Size,
                 SortKey::Extension,
                 SortKey::Permissions,
             ]
             .into_iter()
+            .filter(|key| *key != SortKey::ContentModified ||
+                (tab.list_layout.contains(Column::ContentModified) && content_modified::supported(self, tab)))
             .map(|key| {
                 mi_check(key.label(), tab.sort_key == key, move |this, _, cx| {
                     this.set_sort(pane, key, cx)

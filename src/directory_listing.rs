@@ -111,6 +111,7 @@ pub(super) fn read_cancellable(dir: &Path, full: bool, cancel: &AtomicBool) -> s
             link:kind.is_symlink().then_some(if is_dir {remote_links::Target::Folder} else if md.as_ref().is_some_and(|m|m.is_file()) {remote_links::Target::File} else {remote_links::Target::Unavailable}),
             size:md.as_ref().map_or(0,|m|m.len()),
             modified:md.as_ref().and_then(|m|m.modified().ok()),
+            content_modified: None,
             modified_date_only:false,
             created:md.as_ref().and_then(|m|m.created().ok()),
             mode:md.as_ref().map(|m|{use std::os::unix::fs::PermissionsExt;m.permissions().mode()}),

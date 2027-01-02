@@ -658,7 +658,7 @@ struct CloudRowFixture { layout: ListLayout, cloud: CloudSync }
 impl Render for CloudRowFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let entry = Entry { name: "A long Nextcloud filename with Grüße and 日本語 for truncation.pdf".into(),
-            is_dir:false, link:None, size:123, modified:None, modified_date_only:false, created:None, mode:None, loaded:true, hidden_flag:false };
+            is_dir:false, link:None, size:123, modified:None, content_modified:None, modified_date_only:false, created:None, mode:None, loaded:true, hidden_flag:false };
         div().size_full().bg(rgb(theme().bg)).text_size(px(UI_FONT_SIZE)).child(file_row(
             &entry, Path::new("/fixture"), 0, false, false, false, &self.layout,
             icon_element(Path::new("/fixture/document.pdf"),false), self.cloud, false, None, None, None,

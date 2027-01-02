@@ -65,10 +65,11 @@ impl Watcher {
     }
     /// Keep selected-preview vnode semantics, adding file-level events only for
     /// displayed folders. All registration and reconciliation stays off-thread.
-    pub fn browser_changes(&mut self, folders: Vec<PathBuf>, previews: HashSet<PathBuf>) -> HashSet<PathBuf> {
+    pub fn browser_changes(&mut self, folders: Vec<PathBuf>, previews: HashSet<PathBuf>, content: HashSet<PathBuf>) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
         let mut changed = self.changes(folders.iter().cloned().chain(previews).collect());
-        changed.extend(self.file_events.changes(folders));
-        changed
+        let (roots, children) = self.file_events.changes(folders, content);
+        changed.extend(roots);
+        (changed, children)
     }
     fn attach(&self, path: &Path) -> io::Result<File> {
         let queue = self

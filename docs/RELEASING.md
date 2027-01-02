@@ -2,6 +2,12 @@
 
 Official repository: https://github.com/weiaoli2/Schnauz (public).
 
+## 1.0.23 — Sortable search results and project views
+
+Package the signed universal 1.0.23 candidate with both compatibility aliases,
+exact MPL sources and checksums. Keep the format 2 migration guidance for
+users coming from releases before 1.0.19. Previous public tag is v1.0.19.
+
 ## 1.0.19 — Subprojects and shared favourites
 
 Use the universal prerelease workflow with the two compatibility aliases,

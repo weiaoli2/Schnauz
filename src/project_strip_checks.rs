@@ -29,7 +29,11 @@ pub(super) fn run(
                 let saved = candidate.create("Header Saved Only", layout).unwrap();
                 b.persist_library(candidate, cx).unwrap();
                 let before = b.projects.items.iter().find(|p| p.id == saved).unwrap().clone();
-                let menu = b.sidebar_menu_nodes(SidebarTarget::Project(Some(saved)), cx);
+                let sidebar = b.sidebar_menu_nodes(SidebarTarget::Project(Some(saved)), cx);
+                let menu = b.sidebar_menu_nodes(SidebarTarget::ProjectStrip(Some(saved)), cx);
+                let removal = |node: &MenuNode| matches!(node, MenuNode::Item { label, .. } if label == "Remove Project…");
+                assert!(sidebar.iter().any(removal));
+                assert!(!menu.iter().any(removal));
                 assert!(menu.iter().any(|node| matches!(node, MenuNode::Item { label, .. } if label == "Rename…")));
                 b.open_project_rename(saved, window, cx);
                 assert_eq!(b.project_dialog.as_deref(), Some("Header Saved Only"));

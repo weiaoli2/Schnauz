@@ -644,43 +644,26 @@ impl Schnauz {
         .detach();
     }
 
-    /// One decision per batch, bound to the project selected when adding.
-    /// No GPUI borrow is held while AppKit processes the modal session.
-    pub(super) fn choose_favourite_scope(
+    /// Keep AppKit's modal loop outside the GPUI borrow. Only one project
+    /// decision may be pending, including background favourite drops.
+    pub(super) fn project_prompt(
         &mut self,
-        project: Option<u64>,
-        description: String,
         cx: &mut Context<Self>,
-        apply: impl FnOnce(&mut Self, &[u64], &mut Context<Self>) + 'static,
+        configure: impl FnOnce(&objc2_app_kit::NSAlert) + 'static,
+        finish: impl FnOnce(&mut Self, isize, &mut Context<Self>) + 'static,
     ) {
         use objc2_app_kit::{NSAlert, NSApplication, NSAppearanceCustomization};
-        self.observe_project_library(cx);
-        let children = self.projects.children_of(project);
-        if children.is_empty() {
-            apply(self, &[], cx);
+        if self.project_prompt_open {
+            self.set_notice("Finish the open project dialog and try again.".into(), cx);
             return;
         }
-        if self.favourite_prompt_open {
-            self.set_notice("Finish the open favourites dialog and try again.".into(), cx);
-            return;
-        }
-        let name = project.and_then(|id| self.projects.items.iter().find(|p| p.id == id))
-            .map_or_else(|| "Personal".to_owned(), |p| p.name.clone());
-        let count = children.len();
-        let detail = format!("Add {description} to “{name}” only, or also to its {count} current subproject{}?",
-            if count == 1 { "" } else { "s" });
-        self.favourite_prompt_open = true;
+        self.project_prompt_open = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let mtm = objc2::MainThreadMarker::new().unwrap();
             let app = NSApplication::sharedApplication(mtm);
             let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str("Add to Favourites"));
-            alert.setInformativeText(&NSString::from_str(&detail));
-            alert.addButtonWithTitle(&NSString::from_str("This Project Only"));
-            alert.addButtonWithTitle(&NSString::from_str("Include All Subprojects"));
-            let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-            cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            configure(&alert);
             let appearance = objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
                 if theme().is_light() { objc2_app_kit::NSAppearanceNameAqua }
                 else { objc2_app_kit::NSAppearanceNameDarkAqua }
@@ -697,19 +680,51 @@ impl Schnauz {
             unsafe { app.endModalSession(session); }
             alert.window().orderOut(None);
             let _ = this.update(cx, |this, cx| {
-                this.favourite_prompt_open = false;
+                this.project_prompt_open = false;
                 cx.notify();
-                let include = response == objc2_app_kit::NSAlertSecondButtonReturn;
-                if !include && response != objc2_app_kit::NSAlertFirstButtonReturn { return; }
-                this.observe_project_library(cx);
-                if this.projects.children_of(project) != children ||
-                    project.is_some_and(|id| !this.projects.items.iter().any(|p| p.id == id && p.name == name)) {
-                    this.set_notice("The projects changed. Please add the favourites again.".into(), cx);
-                    return;
-                }
-                apply(this, if include { &children } else { &[] }, cx);
+                finish(this, response, cx);
             });
         }).detach();
+    }
+
+    /// One decision per batch, bound to the project selected when adding.
+    /// No GPUI borrow is held while AppKit processes the modal session.
+    pub(super) fn choose_favourite_scope(
+        &mut self,
+        project: Option<u64>,
+        description: String,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, &[u64], &mut Context<Self>) + 'static,
+    ) {
+        self.observe_project_library(cx);
+        let children = self.projects.children_of(project);
+        if children.is_empty() {
+            apply(self, &[], cx);
+            return;
+        }
+        let name = project.and_then(|id| self.projects.items.iter().find(|p| p.id == id))
+            .map_or_else(|| "Personal".to_owned(), |p| p.name.clone());
+        let count = children.len();
+        let detail = format!("Add {description} to “{name}” only, or also to its {count} current subproject{}?",
+            if count == 1 { "" } else { "s" });
+        self.project_prompt(cx, move |alert| {
+            alert.setMessageText(&NSString::from_str("Add to Favourites"));
+            alert.setInformativeText(&NSString::from_str(&detail));
+            alert.addButtonWithTitle(&NSString::from_str("This Project Only"));
+            alert.addButtonWithTitle(&NSString::from_str("Include All Subprojects"));
+            let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        }, move |this, response, cx| {
+            let include = response == objc2_app_kit::NSAlertSecondButtonReturn;
+            if !include && response != objc2_app_kit::NSAlertFirstButtonReturn { return; }
+            this.observe_project_library(cx);
+            if this.projects.children_of(project) != children ||
+                project.is_some_and(|id| !this.projects.items.iter().any(|p| p.id == id && p.name == name)) {
+                this.set_notice("The projects changed. Please add the favourites again.".into(), cx);
+                return;
+            }
+            apply(this, if include { &children } else { &[] }, cx);
+        });
     }
 
     fn add_favourites(

@@ -52,6 +52,7 @@ pub(super) fn parse(output: &str) -> Vec<Entry> {
             link: (kind == 'l').then_some(remote_links::Target::Unavailable),
             size,
             modified: modified.map(|(time, _)| time),
+            content_modified: None,
             modified_date_only: modified.is_some_and(|(_, date_only)| date_only),
             created: None,
             mode: None,

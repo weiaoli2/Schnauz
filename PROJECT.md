@@ -1,11 +1,63 @@
 # Schnauz
 
-Last updated: 2026-12-28
+Last updated: 2027-01-02
 
 Current feedback workflow (Oliver, 2026-12-24): collect intermediate changes.
 When the next step is Oliver's manual test, automatically build, sign, verify
 and stage a universal update for ./update.sh. Preserve previous candidates
 and live sessions. Oliver quits and installs when ready.
+
+## 1.0.23 — local test of search result sorting
+
+Click Name, Location, Date Modified or Size to sort a search tab. Click again
+to reverse direction. Results start in discovery order. Dates and sizes come
+from the search worker's existing metadata. Folders have no calculated size.
+Folder view preferences are unchanged.
+
+For manual QA, sort while a search is running, switch tabs and return.
+Select one of two identically named hits in different folders and reverse the
+sort. Check the preview, arrow keys and Show in Folder against the selected path.
+Check header alignment with a narrow pane and with the preview open.
+
+## 1.0.22 — local test of project menu safety
+
+The top project strip never offers removal. Close still keeps the saved project.
+Only the sidebar can offer Remove Project… for a project without children.
+Check the alert for a red warning triangle in light and dark appearances.
+When the project strip overflows, the arrows page horizontally with an
+overlap of one maximum-width chip. Verify both ends, trackpad scrolling,
+window resizing and continued selection without switching projects.
+
+## 1.0.21 — local test of project removal confirmation
+
+Projects with children have no removal menu item or dialog.
+For other projects, Remove Project… opens a critical AppKit alert with the full project label.
+Only the destructive second button permits removal. Escape cancels. Before
+switching projects or persisting removal, Schnauz checks the ID, parent,
+displayed name and absence of subprojects again. Files on disk are unaffected.
+
+For manual QA use disposable projects with no live sessions. Check Cancel,
+Escape and Return, then confirm removal of a disposable subproject and check
+that a same-named sibling under a different parent remains. Check the existing
+favourites prompt too, as these dialogs share the modal session code.
+
+## 1.0.20 — local test of Content Modified
+
+Right-click a local list header to enable Content Modified. Folder rows show
+the newer of the directory timestamp and the latest direct regular file
+timestamp, including hidden files. File rows stay blank. Background metadata
+reads skip links and subdirectories. No timestamps are written. Local file
+events refresh affected folders. SSH, network and search listings are excluded.
+
+Visibility, order, width and sorting follow the current project's folder rule
+in folder-views.json. Personal and each subproject have independent scopes.
+All projects and applying a view to subfolders remain explicit choices.
+The projects.json format is unchanged.
+
+Manual QA after installing with ./update.sh should compare the same path in
+Personal, a project and its subproject, including after moving a tab and
+reopening Schnauz. Edit an existing direct file externally and check the
+folder date and sort order. Editing a deeper file should leave that date alone.
 
 ## 1.0.19 — automatic project file upgrade
 

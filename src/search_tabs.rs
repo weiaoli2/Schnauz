@@ -6,7 +6,7 @@ pub(super) struct Parked {
     pub query: String,
     cursor: usize,
     anchor: Option<usize>,
-    selected: usize,
+    pub(super) selected: usize,
     pub items: Vec<PaletteItem>,
     pub state: search_ui::State,
 }

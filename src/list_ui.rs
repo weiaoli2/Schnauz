@@ -25,7 +25,9 @@ pub(super) fn apply_style(tab: &mut Tab, style: &folder_views::FolderView) {
     tab.view = style.view;
     tab.list_layout = style.list.clone();
     tab.preview_width = style.preview_width;
-    let sort = sort_key_from_name(&style.sort).unwrap_or(SortKey::None);
+    let sort = sort_key_from_name(&style.sort)
+        .filter(|key| *key != SortKey::ContentModified || tab.list_layout.contains(Column::ContentModified))
+        .unwrap_or(SortKey::None);
     let resort = tab.sort_key != sort || tab.sort_asc != style.ascending;
     tab.sort_key = sort;
     tab.sort_asc = style.ascending;
@@ -220,7 +222,13 @@ impl Schnauz {
         cx.notify();
     }
     fn toggle_column(&mut self, pane: usize, column: Column, cx: &mut Context<Self>) {
-        self.tab_mut(pane).list_layout.toggle(column);
+        let tab = self.tab_mut(pane);
+        tab.list_layout.toggle(column);
+        if column == Column::ContentModified && !tab.list_layout.contains(column) && tab.sort_key == SortKey::ContentModified {
+            tab.sort_key = SortKey::None;
+            tab.sort_asc = true;
+            self.sort_tab(pane);
+        }
         self.remember_folder_view(pane, cx);
         self.close_context_menu(cx);
         cx.notify();
@@ -265,6 +273,7 @@ impl Schnauz {
     fn column_nodes(&self, pane: usize) -> Vec<MenuNode> {
         Column::ALL
             .into_iter()
+            .filter(|column| *column != Column::ContentModified || content_modified::supported(self, self.tab(pane)))
             .map(|column| {
                 if column == Column::Name {
                     MenuNode::Disabled("Name (always shown)".into())
@@ -373,6 +382,7 @@ fn column_sort(column: Column) -> Option<SortKey> {
         Column::Name => SortKey::Name,
         Column::Kind => SortKey::Kind,
         Column::Modified => SortKey::Modified,
+        Column::ContentModified => SortKey::ContentModified,
         Column::Created => SortKey::Created,
         Column::Size => SortKey::Size,
         Column::Extension => SortKey::Extension,
@@ -432,9 +442,11 @@ fn header_cell(
                 .when(active, |s| s.text_color(rgb(theme().text)))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(theme().hover)))
-                .tooltip(tip(
-                    "Drag to reorder · drag the edge to resize · right-click to choose columns",
-                ))
+                .tooltip(tip(if column == Column::ContentModified {
+                    "Latest change to the folder or its direct files. Subfolders are excluded."
+                } else {
+                    "Drag to reorder · drag the edge to resize · right-click to choose columns"
+                }))
                 .on_drag(drag, move |_, _, _, cx| {
                     cx.new(|_| TabDragPreview {
                         label: column.label().into(),
@@ -488,6 +500,8 @@ pub(super) fn column_text(entry: &Entry, column: Column, location: &Path) -> Str
             Some(remote_links::Target::Unavailable) => "Unresolved Link".into(),
             None => kind_label(&entry.name, entry.is_dir),
         },
+        Column::ContentModified if entry.is_folder() => format_date(entry.content_modified),
+        Column::ContentModified => String::new(),
         Column::Modified => {
             if entry.loaded {
                 if entry.modified_date_only { system_dates::date_only(entry.modified) }

@@ -35,6 +35,8 @@ pub enum Mode {
 pub struct Hit {
     pub path: PathBuf,
     pub is_dir: bool,
+    pub modified: Option<std::time::SystemTime>,
+    pub size: u64,
 }
 #[derive(Default, Clone, Copy)]
 pub struct Progress {
@@ -163,6 +165,8 @@ pub fn run(request: Request, tx: Sender<Update>) {
                 batch.push(Hit {
                     path: visible_path(path),
                     is_dir,
+                    modified: md.modified().ok(),
+                    size: md.len(),
                 });
                 matches += 1;
                 if matches >= RESULT_LIMIT {

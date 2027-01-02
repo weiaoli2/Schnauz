@@ -12,16 +12,16 @@
   <p><a href="https://techguyzone.com/apps/">Website</a> · <a href="https://github.com/weiaoli2/Schnauz/releases">Releases</a> · <a href="docs/FEATURES.md">Feature guide</a> · <a href="https://github.com/weiaoli2/Schnauz/issues">Feedback</a></p>
 </div>
 
-## What’s new in [1.0.19](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.19)
+## What’s new in [1.0.23](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.23)
 
-**[Download for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.19/Schnauz-1.0.19-macos-universal.dmg)** · Apple Silicon and Intel · macOS 14+ · Apple Development signed, unnotarized prerelease
+**[Download for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.23/Schnauz-1.0.23-macos-universal.dmg)** · Apple Silicon and Intel · macOS 14+ · Apple Development signed, unnotarized prerelease
 
-- **Organize projects one level deep.** Right-click a project, including Personal, and choose **New Subproject…**. Each client can have its own “Website” project. Click the arrow to fold the group.
-- **Move projects by dragging.** Drop on the middle of a parent row to nest a project. Drop at a row’s edge to reorder siblings. Choose **Move to Top Level** to bring a child back out.
-- **Reuse folder bookmarks.** Right-click a project and choose **Generate New…** to create a project at the same level with an independent copy of its folder bookmarks. The new project starts at Home. Files, terminal sessions and Todoist links stay with the original.
-- **Choose where to add favourites.** When a project has children, choose **This Project Only** or **Include All Subprojects**. The second option adds the selection to the parent and all its current children. This also works for new web links.
+- **Sort search results.** Click Name, Location, Date Modified or Size. Click again to reverse the order. Each search tab keeps its sort order as more matches arrive.
+- **See when a folder’s contents changed.** Right-click a local list header and enable Content Modified. It shows the later of the folder’s own modification date and the newest modification date among its direct files. It skips nested folders and symbolic links.
+- **Keep separate views for the same folder.** Personal, projects and subprojects can each remember their own columns, widths and sort order.
+- **Navigate long project lists.** Use the arrows to page through the project bar. Close keeps the project saved. To remove a project, use the sidebar and confirm its name. Projects with children are protected from removal.
 
-**Upgrading?** Schnauz backs up your project file before converting it to format 2. Older builds need the pre-upgrade backup. [Read the upgrade and rollback instructions](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.19).
+**Upgrading from before 1.0.19?** Schnauz backs up your project file before converting it to format 2. Older builds need the pre-upgrade backup. [Read the upgrade and rollback instructions](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.23).
 
 ## A better home for every project
 
@@ -59,16 +59,16 @@ Folder preferences live in central settings, rather than scattering configuratio
 files through your projects. Todoist and Nextcloud are optional; their credentials
 stay in macOS Keychain.
 
-## Download for Mac — 1.0.19
+## Download for Mac — 1.0.23
 
 **macOS 14 Sonoma or later.** One universal app runs natively on Apple Silicon
 (M1 and newer) and Intel:
 
-**[Download Schnauz for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.19/Schnauz-1.0.19-macos-universal.dmg)**
+**[Download Schnauz for Mac](https://github.com/weiaoli2/Schnauz/releases/download/v1.0.23/Schnauz-1.0.23-macos-universal.dmg)**
 
 For an update, finish any terminal/SSH work and **quit Schnauz before replacing it**.
 Open the disk image and drag **Schnauz.app** to **Applications**. Checksums and
-release notes accompany the [release](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.19).
+release notes accompany the [release](https://github.com/weiaoli2/Schnauz/releases/tag/v1.0.23).
 Explore the app on [TechGuyZone](https://techguyzone.com/apps/).
 
 This is an **early preview**, signed with an Apple Development certificate and

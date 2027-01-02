@@ -8,6 +8,30 @@ pub(super) enum ProjectSeed {
     Child(u64),
 }
 
+/// Bake the red into the symbol so AppKit cannot tint it yellow or grey.
+fn removal_warning_icon() -> Option<objc2::rc::Retained<NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSImageSymbolConfiguration;
+
+    let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str("exclamationmark.triangle.fill"), None,
+    )?;
+    let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+        128., unsafe { objc2_app_kit::NSFontWeightRegular },
+    );
+    let mask = symbol.imageWithSymbolConfiguration(&config)?.TIFFRepresentation()?;
+    let mut pixels = image::load_from_memory(&mask.to_vec()).ok()?.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0 = [235, 38, 45, pixel.0[3]];
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png.get_ref()))?;
+    icon.setTemplate(false);
+    icon.setAccessibilityDescription(Some(&NSString::from_str("Warning: permanent project removal")));
+    Some(icon)
+}
+
 fn home_layout() -> Layout {
     Layout {
         panes: vec![SavedPane { tabs: vec![SavedTab {
@@ -392,7 +416,10 @@ impl Schnauz {
                     .map(|saved| {
                         let mut tab = Tab::at_network_location(saved.path.clone(),None,saved.network.clone());
                         tab.view = view_mode_from_key(&saved.view).unwrap_or(ViewMode::List);
-                        tab.sort_key = sort_key_from_name(&saved.sort).unwrap_or(SortKey::None);
+                        // Only a matching folder view can enable the optional date column.
+                        tab.sort_key = sort_key_from_name(&saved.sort)
+                            .filter(|key| *key != SortKey::ContentModified)
+                            .unwrap_or(SortKey::None);
                         tab.sort_asc = saved.ascending;
                         tab.entry_filter = saved.filter;
                         tab.show_hidden = saved.show_hidden;
@@ -675,13 +702,47 @@ impl Schnauz {
         }
     }
 
-    pub(super) fn remove_project(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn confirm_project_removal(&mut self, id: u64, cx: &mut Context<Self>) {
         self.sidebar_menu = None;
         self.observe_project_library(cx);
         if self.projects.has_children(id) {
             self.set_notice("Move the subprojects before removing this project.".into(), cx);
             return;
         }
+        let Some(project) = self.projects.items.iter().find(|p| p.id == id) else { return };
+        let parent = project.parent;
+        let label = self.projects.label(project);
+        let title = format!("Permanently remove “{label}”?");
+        self.project_prompt(cx, move |alert| {
+            alert.setAlertStyle(objc2_app_kit::NSAlertStyle::Critical);
+            if let Some(icon) = removal_warning_icon() {
+                // NSAlert requires a non-nil image and retains it for the dialog.
+                unsafe { alert.setIcon(Some(&icon)); }
+            }
+            alert.setMessageText(&NSString::from_str(&title));
+            alert.setInformativeText(&NSString::from_str(
+                "This cannot be undone. Schnauz will remove this project’s favourites, saved tabs, folder views and settings. Open terminals and SSH sessions in this project may close.\n\nYour files and folders will stay on disk."
+            ));
+            let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            let remove = alert.addButtonWithTitle(&NSString::from_str("Remove Project"));
+            remove.setHasDestructiveAction(true);
+            remove.setKeyEquivalent(&NSString::from_str(""));
+        }, move |this, response, cx| {
+            if response != objc2_app_kit::NSAlertSecondButtonReturn { return; }
+            this.observe_project_library(cx);
+            // Revalidate the exact project and its family after the modal loop.
+            if this.projects.has_children(id) || !this.projects.items.iter().any(|p|
+                p.id == id && p.parent == parent && this.projects.label(p) == label
+            ) {
+                this.set_notice("The project changed. Review it before trying again.".into(), cx);
+                return;
+            }
+            this.remove_confirmed_project(id, cx);
+        });
+    }
+
+    fn remove_confirmed_project(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.projects.active == Some(id) {
             if let Err(error) = self.switch_project(None, cx) {
                 self.set_notice(error, cx);
@@ -934,6 +995,37 @@ impl Schnauz {
             .collect()
     }
 
+    fn strip_directions(scroll: &ScrollHandle) -> (bool, bool) {
+        let left = -scroll.offset().x;
+        (left > px(0.5), scroll.max_offset().width - left > px(0.5))
+    }
+
+    fn project_arrow(&self, right: bool, enabled: bool, cx: &Context<Self>) -> AnyElement {
+        div()
+            .id(if right { "projects-right" } else { "projects-left" })
+            .absolute().top(px(-3.))
+            .when(right, |d| d.right(px(2.)))
+            .when(!right, |d| d.left(px(2.)))
+            .size(px(23.)).rounded_md().flex().items_center().justify_center()
+            .child(ui_icon(if right { Icon::Right } else { Icon::Left }, 17., rgb(theme().text)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!enabled, |d| d.opacity(0.28))
+            .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(rgb(theme().hover)))
+                .tooltip(tip(if right { "Scroll projects right" } else { "Scroll projects left" }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let scroll = &this.project_strip_scroll;
+                    // Overlap by one maximum-width chip so no project is skipped.
+                    let step = (scroll.bounds().size.width - px(180.)).max(px(1.));
+                    let mut offset = scroll.offset();
+                    offset.x = (offset.x + if right { -step } else { step })
+                        .clamp(-scroll.max_offset().width, px(0.));
+                    scroll.set_offset(offset);
+                    cx.stop_propagation();
+                    cx.notify();
+                })))
+            .into_any_element()
+    }
+
     fn render_active_projects(&self, cx: &Context<Self>) -> AnyElement {
         let projects = self.active_project_chips(cx);
         let ids = projects.iter().map(|(id, _)| *id).collect::<Vec<_>>();
@@ -948,13 +1040,12 @@ impl Schnauz {
             *self.project_strip_state.borrow_mut() = Some(stamp);
         }
         let count=projects.len();
-        div()
+        let strip = div()
             .id("active-project-strip")
             .relative()
             .flex_none()
             .w_full()
             .h(px(17.))
-            .px_4()
             .min_w_0()
             .flex()
             .items_center()
@@ -993,7 +1084,7 @@ impl Schnauz {
                     .tooltip(tip(format!("Switch to {name}")))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.open_sidebar_menu(f32::from(event.position.x), f32::from(event.position.y),
-                            SidebarTarget::Project(id), event.modifiers.platform, cx);
+                            SidebarTarget::ProjectStrip(id), event.modifiers.platform, cx);
                         cx.stop_propagation();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1006,7 +1097,23 @@ impl Schnauz {
                     }))
                     .when_some(id, |chip, id| self.sortable_project_chip(chip, id, name, cx))
                     .into_any_element()
-            }))
+            }));
+        // Fixed symmetric gutters keep the strip centered and prevent the
+        // controls themselves from changing the overflow threshold.
+        let scroll = self.project_strip_scroll.clone();
+        let directions = Self::strip_directions(&scroll);
+        div().relative().flex_none().w_full().h(px(17.)).px(px(27.))
+            .child(strip)
+            .when(directions.0 || directions.1, |d| d
+                .child(self.project_arrow(false, directions.0, cx))
+                .child(self.project_arrow(true, directions.1, cx)))
+            .child(gpui::canvas(|_, _, _| (), move |_, _, window, _| {
+                // Scroll metrics are finalized after layout, including resize
+                // and trackpad scrolling. Repaint only on an edge transition.
+                if Self::strip_directions(&scroll) != directions {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            }).absolute().size_full())
             .into_any_element()
     }
 
